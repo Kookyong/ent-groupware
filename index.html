@@ -1602,6 +1602,8 @@
       const [selectedHrEmpId, setSelectedHrEmpId] = useState("emp-admin");
       const [hrPayrollForm, setHrPayrollForm] = useState({
         payType: "근로소득",
+        bank: "기업은행",
+        account: "",
         basePay: 0,
         mealAllowance: 0,
         positionAllowance: 0,
@@ -1626,6 +1628,8 @@
         const calc = calculatePayrollItem(target, attendance);
         setHrPayrollForm({
           payType: target.payType || "근로소득",
+          bank: target.bank && target.bank !== "-" ? target.bank : "기업은행",
+          account: target.account && target.account !== "-" ? target.account : "",
           basePay: Number(target.basePay) || 0,
           mealAllowance: Number(target.mealAllowance) || 0,
           positionAllowance: Number(target.positionAllowance) || 0,
@@ -1699,6 +1703,8 @@
               ? {
                   ...item,
                   payType,
+                  bank: (hrPayrollForm.bank || "").trim() || "기업은행",
+                  account: (hrPayrollForm.account || "").trim(),
                   basePay: computedBase,
                   mealAllowance: payType === "근로소득" ? Number(hrPayrollForm.mealAllowance) || 0 : 0,
                   positionAllowance: payType === "근로소득" ? Number(hrPayrollForm.positionAllowance) || 0 : 0,
@@ -1717,7 +1723,7 @@
               : item
           )
         );
-        showToast(`[${emp.name}] 급여 및 수당·4대보험 내역이 저장되었습니다.`);
+        showToast(`[${emp.name}] 급여 · 계좌번호 및 4대보험 내역이 저장되었습니다.`);
       };
 
       const handleUploadEmpFiles = (empId, fileList) => {
@@ -4575,6 +4581,28 @@
                                   </select>
                                 </div>
                                 <div>
+                                  <label className="block font-bold text-slate-600 mb-1">급여 은행</label>
+                                  <select
+                                    value={hrPayrollForm.bank}
+                                    onChange={(e) => setHrPayrollForm((prev) => ({ ...prev, bank: e.target.value }))}
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
+                                  >
+                                    {BANK_LIST.map((b) => (
+                                      <option key={b} value={b}>{b}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block font-bold text-slate-600 mb-1">계좌번호</label>
+                                  <input
+                                    type="text"
+                                    value={hrPayrollForm.account}
+                                    onChange={(e) => setHrPayrollForm((prev) => ({ ...prev, account: e.target.value }))}
+                                    placeholder="계좌번호 입력"
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                                  />
+                                </div>
+                                <div>
                                   <label className="block font-bold text-slate-600 mb-1">기본급 (원)</label>
                                   <input
                                     type="number"
@@ -4666,9 +4694,9 @@
                               <div className="flex justify-end">
                                 <button
                                   type="submit"
-                                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold"
+                                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
                                 >
-                                  급여내역 저장 (명세서 반영)
+                                  수정 저장 (급여 · 계좌 반영)
                                 </button>
                               </div>
                             </form>
