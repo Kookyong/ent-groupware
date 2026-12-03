@@ -49,10 +49,12 @@
   <style>
     html, body {
       max-width: 100%;
-      overflow-x: hidden;
+      height: auto;
+      min-height: 100%;
+      overflow-x: clip;
+      overflow-y: auto;
       -webkit-text-size-adjust: 100%;
       -webkit-tap-highlight-color: transparent;
-      overscroll-behavior-y: none;
     }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
@@ -82,7 +84,7 @@
     }
   </style>
 </head>
-<body class="bg-[#F5F7FB] text-slate-800 antialiased overflow-x-hidden">
+<body class="bg-[#F5F7FB] text-slate-800 antialiased">
   <div id="root"></div>
 
   <script type="text/babel">
