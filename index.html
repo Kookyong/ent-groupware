@@ -15,7 +15,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyDKMMk2J06f4z7WbH-beVa0gIw3ZV15GeE",
@@ -34,6 +34,7 @@
       auth,
       db,
       doc,
+      getDoc,
       setDoc,
       onSnapshot,
       signInAnonymously,
@@ -518,6 +519,7 @@
       const [cloudUser, setCloudUser] = useState(null);
       const isRemoteSyncingRef = useRef(false);
       const hasLoadedCloudRef = useRef(false);
+      const lastSyncedSnapshotRef = useRef("");
 
       const [nowTime, setNowTime] = useState(new Date());
       const todayStr = useMemo(() => nowTime.toISOString().slice(0, 10), [nowTime]);
@@ -621,42 +623,60 @@
         const fb = window.__ENT_CLOUD__;
         if (!fb || !fb.db || !cloudUser) return;
         const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
+
+        const applyRemotePayload = (data) => {
+          if (!data) return;
+          isRemoteSyncingRef.current = true;
+          if (Array.isArray(data.departments) && data.departments.length > 0) {
+            const normalizedDepts = data.departments.map((d) => (d === "경영지원팀" ? "경영지원담당" : d));
+            setDepartments(normalizedDepts.includes("경영지원담당") ? normalizedDepts : ["경영지원담당", ...normalizedDepts]);
+          }
+          if (Array.isArray(data.employees) && data.employees.length > 0) {
+            setEmployees(
+              data.employees.map((e) => ({
+                ...e,
+                name: e.id === "emp-admin" && e.name === "대표관리자" ? "(주)이앤티" : e.name,
+                department: e.department === "경영지원팀" ? "경영지원담당" : e.department || "경영지원담당",
+                position: e.position || (e.role === "대표" ? "대표이사" : "사원"),
+              }))
+            );
+          }
+          if (Array.isArray(data.attendance)) setAttendance(data.attendance);
+          if (Array.isArray(data.approvals)) setApprovals(data.approvals);
+          if (Array.isArray(data.cards)) setCards(data.cards);
+          if (Array.isArray(data.cardTxs)) setCardTxs(data.cardTxs);
+          if (Array.isArray(data.vendorSettlements)) setVendorSettlements(data.vendorSettlements);
+          if (Array.isArray(data.manualPayrollItems)) setManualPayrollItems(data.manualPayrollItems);
+          if (data.payrollAttachments && typeof data.payrollAttachments === "object") {
+            setPayrollAttachments(data.payrollAttachments);
+          }
+          if (Array.isArray(data.bankTxs)) setBankTxs(data.bankTxs);
+          if (data.employeeFiles && typeof data.employeeFiles === "object") {
+            setEmployeeFiles(data.employeeFiles);
+          }
+          lastSyncedSnapshotRef.current = JSON.stringify({
+            departments: data.departments || [],
+            employees: data.employees || [],
+            attendance: data.attendance || [],
+            approvals: data.approvals || [],
+            cards: data.cards || [],
+            cardTxs: data.cardTxs || [],
+            vendorSettlements: data.vendorSettlements || [],
+            manualPayrollItems: data.manualPayrollItems || [],
+            payrollAttachments: data.payrollAttachments || {},
+            bankTxs: data.bankTxs || [],
+            employeeFiles: data.employeeFiles || {},
+          });
+          setTimeout(() => {
+            isRemoteSyncingRef.current = false;
+          }, 500);
+        };
+
         const unsub = fb.onSnapshot(
           sharedDocRef,
           (snap) => {
             if (snap.exists()) {
-              const data = snap.data();
-              isRemoteSyncingRef.current = true;
-              if (Array.isArray(data.departments) && data.departments.length > 0) {
-                const normalizedDepts = data.departments.map((d) => (d === "경영지원팀" ? "경영지원담당" : d));
-                setDepartments(normalizedDepts.includes("경영지원담당") ? normalizedDepts : ["경영지원담당", ...normalizedDepts]);
-              }
-              if (Array.isArray(data.employees) && data.employees.length > 0) {
-                setEmployees(
-                  data.employees.map((e) => ({
-                    ...e,
-                    name: e.id === "emp-admin" && e.name === "대표관리자" ? "(주)이앤티" : e.name,
-                    department: e.department === "경영지원팀" ? "경영지원담당" : e.department || "경영지원담당",
-                    position: e.position || (e.role === "대표" ? "대표이사" : "사원"),
-                  }))
-                );
-              }
-              if (Array.isArray(data.attendance)) setAttendance(data.attendance);
-              if (Array.isArray(data.approvals)) setApprovals(data.approvals);
-              if (Array.isArray(data.cards)) setCards(data.cards);
-              if (Array.isArray(data.cardTxs)) setCardTxs(data.cardTxs);
-              if (Array.isArray(data.vendorSettlements)) setVendorSettlements(data.vendorSettlements);
-              if (Array.isArray(data.manualPayrollItems)) setManualPayrollItems(data.manualPayrollItems);
-              if (data.payrollAttachments && typeof data.payrollAttachments === "object") {
-                setPayrollAttachments(data.payrollAttachments);
-              }
-              if (Array.isArray(data.bankTxs)) setBankTxs(data.bankTxs);
-              if (data.employeeFiles && typeof data.employeeFiles === "object") {
-                setEmployeeFiles(data.employeeFiles);
-              }
-              setTimeout(() => {
-                isRemoteSyncingRef.current = false;
-              }, 150);
+              applyRemotePayload(snap.data());
             }
             hasLoadedCloudRef.current = true;
             setCloudReady(true);
@@ -667,7 +687,26 @@
             setCloudReady(true);
           }
         );
-        return () => unsub();
+
+        const handleMobileResumeSync = () => {
+          if (document.visibilityState && document.visibilityState !== "visible") return;
+          if (fb.getDoc) {
+            fb.getDoc(sharedDocRef)
+              .then((snap) => {
+                if (snap.exists()) applyRemotePayload(snap.data());
+              })
+              .catch(() => {});
+          }
+        };
+
+        window.addEventListener("focus", handleMobileResumeSync);
+        document.addEventListener("visibilitychange", handleMobileResumeSync);
+
+        return () => {
+          unsub();
+          window.removeEventListener("focus", handleMobileResumeSync);
+          document.removeEventListener("visibilitychange", handleMobileResumeSync);
+        };
       }, [cloudUser]);
 
       useEffect(() => {
@@ -715,27 +754,34 @@
         const fb = window.__ENT_CLOUD__;
         if (!fb || !fb.db || !cloudUser || !hasLoadedCloudRef.current || isRemoteSyncingRef.current) return;
 
+        const payloadObj = {
+          departments,
+          employees,
+          attendance,
+          approvals,
+          cards,
+          cardTxs: sanitizedCardTxs,
+          vendorSettlements,
+          manualPayrollItems,
+          payrollAttachments: sanitizedPayrollAttachments,
+          bankTxs,
+          employeeFiles: sanitizedEmpFiles,
+        };
+        const currentHash = JSON.stringify(payloadObj);
+        if (currentHash === lastSyncedSnapshotRef.current) return;
+
         const saveTimer = setTimeout(() => {
           const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
+          lastSyncedSnapshotRef.current = currentHash;
           fb.setDoc(
             sharedDocRef,
             {
-              departments,
-              employees,
-              attendance,
-              approvals,
-              cards,
-              cardTxs: sanitizedCardTxs,
-              vendorSettlements,
-              manualPayrollItems,
-              payrollAttachments: sanitizedPayrollAttachments,
-              bankTxs,
-              employeeFiles: sanitizedEmpFiles,
+              ...payloadObj,
               updatedAt: new Date().toISOString(),
             },
             { merge: true }
           ).catch((err) => console.error("Firebase 클라우드 저장 오류:", err));
-        }, 300);
+        }, 250);
 
         return () => clearTimeout(saveTimer);
       }, [
@@ -1697,33 +1743,44 @@
         const workDays = Number(hrPayrollForm.workDays) || 0;
         const computedBase = payType === "일용근로" ? dailyRate * workDays : Number(hrPayrollForm.basePay) || 0;
 
-        setEmployees((prev) =>
-          prev.map((item) =>
-            item.id === emp.id
-              ? {
-                  ...item,
-                  payType,
-                  bank: (hrPayrollForm.bank || "").trim() || "기업은행",
-                  account: (hrPayrollForm.account || "").trim(),
-                  basePay: computedBase,
-                  mealAllowance: payType === "근로소득" ? Number(hrPayrollForm.mealAllowance) || 0 : 0,
-                  positionAllowance: payType === "근로소득" ? Number(hrPayrollForm.positionAllowance) || 0 : 0,
-                  carAllowance: payType === "근로소득" ? Number(hrPayrollForm.carAllowance) || 0 : 0,
-                  fixedOvertimeAllowance:
-                    payType === "근로소득" ? Number(hrPayrollForm.fixedOvertimeAllowance) || 0 : 0,
-                  incentive: payType === "근로소득" ? Number(hrPayrollForm.incentive) || 0 : 0,
-                  dailyRate: payType === "일용근로" ? dailyRate : item.dailyRate,
-                  workDays: payType === "일용근로" ? workDays : item.workDays,
-                  useCustomInsurance: payType === "근로소득" ? Boolean(hrPayrollForm.useCustomInsurance) : false,
-                  customNp: payType === "근로소득" ? Number(hrPayrollForm.np) || 0 : 0,
-                  customHi: payType === "근로소득" ? Number(hrPayrollForm.hi) || 0 : 0,
-                  customLtc: payType === "근로소득" ? Number(hrPayrollForm.ltc) || 0 : 0,
-                  customEi: payType === "근로소득" ? Number(hrPayrollForm.ei) || 0 : 0,
-                }
-              : item
-          )
+        const updatedEmployees = employees.map((item) =>
+          item.id === emp.id
+            ? {
+                ...item,
+                payType,
+                bank: (hrPayrollForm.bank || "").trim() || "기업은행",
+                account: (hrPayrollForm.account || "").trim(),
+                basePay: computedBase,
+                mealAllowance: payType === "근로소득" ? Number(hrPayrollForm.mealAllowance) || 0 : 0,
+                positionAllowance: payType === "근로소득" ? Number(hrPayrollForm.positionAllowance) || 0 : 0,
+                carAllowance: payType === "근로소득" ? Number(hrPayrollForm.carAllowance) || 0 : 0,
+                fixedOvertimeAllowance:
+                  payType === "근로소득" ? Number(hrPayrollForm.fixedOvertimeAllowance) || 0 : 0,
+                incentive: payType === "근로소득" ? Number(hrPayrollForm.incentive) || 0 : 0,
+                dailyRate: payType === "일용근로" ? dailyRate : item.dailyRate,
+                workDays: payType === "일용근로" ? workDays : item.workDays,
+                useCustomInsurance: payType === "근로소득" ? Boolean(hrPayrollForm.useCustomInsurance) : false,
+                customNp: payType === "근로소득" ? Number(hrPayrollForm.np) || 0 : 0,
+                customHi: payType === "근로소득" ? Number(hrPayrollForm.hi) || 0 : 0,
+                customLtc: payType === "근로소득" ? Number(hrPayrollForm.ltc) || 0 : 0,
+                customEi: payType === "근로소득" ? Number(hrPayrollForm.ei) || 0 : 0,
+              }
+            : item
         );
-        showToast(`[${emp.name}] 급여 · 계좌번호 및 4대보험 내역이 저장되었습니다.`);
+
+        setEmployees(updatedEmployees);
+
+        const fb = window.__ENT_CLOUD__;
+        if (fb && fb.db && cloudUser) {
+          const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
+          fb.setDoc(
+            sharedDocRef,
+            { employees: updatedEmployees, updatedAt: new Date().toISOString() },
+            { merge: true }
+          ).catch(() => {});
+        }
+
+        showToast(`[${emp.name}] 급여 · 계좌 · 4대보험 수정 내용이 급여·정산 및 모바일에 즉시 반영되었습니다.`);
       };
 
       const handleUploadEmpFiles = (empId, fileList) => {
@@ -4602,15 +4659,47 @@
                                     className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
                                   />
                                 </div>
-                                <div>
-                                  <label className="block font-bold text-slate-600 mb-1">기본급 (원)</label>
-                                  <input
-                                    type="number"
-                                    value={hrPayrollForm.basePay}
-                                    onChange={(e) => handleHrPayrollFieldChange("basePay", e.target.value, activeEmp)}
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
-                                  />
-                                </div>
+                                {hrPayrollForm.payType === "일용근로" ? (
+                                  <>
+                                    <div>
+                                      <label className="block font-bold text-slate-600 mb-1">일당 (원)</label>
+                                      <input
+                                        type="number"
+                                        value={hrPayrollForm.dailyRate}
+                                        onChange={(e) => handleHrPayrollFieldChange("dailyRate", e.target.value, activeEmp)}
+                                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block font-bold text-slate-600 mb-1">출역 공수 (일)</label>
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        value={hrPayrollForm.workDays}
+                                        onChange={(e) => handleHrPayrollFieldChange("workDays", e.target.value, activeEmp)}
+                                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block font-bold text-slate-600 mb-1">자동 합산 지급총액</label>
+                                      <div className="px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 font-mono font-black text-blue-700">
+                                        {fmtKRW((Number(hrPayrollForm.dailyRate) || 0) * (Number(hrPayrollForm.workDays) || 0))}
+                                      </div>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div>
+                                    <label className="block font-bold text-slate-600 mb-1">
+                                      {hrPayrollForm.payType === "사업소득" ? "계약 지급액 (원)" : "기본급 (원)"}
+                                    </label>
+                                    <input
+                                      type="number"
+                                      value={hrPayrollForm.basePay}
+                                      onChange={(e) => handleHrPayrollFieldChange("basePay", e.target.value, activeEmp)}
+                                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                                    />
+                                  </div>
+                                )}
                                 {hrPayrollForm.payType === "근로소득" && (
                                   <>
                                     <div>
@@ -4691,7 +4780,14 @@
                                 </div>
                               )}
 
-                              <div className="flex justify-end">
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectTab("payroll")}
+                                  className="px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-extrabold"
+                                >
+                                  급여 · 정산 명세서 바로 확인 →
+                                </button>
                                 <button
                                   type="submit"
                                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
@@ -5945,22 +6041,24 @@
           </div>
 
           {/* 모바일 하단 빠른 탭 바 */}
-          <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 flex justify-around">
-            {menuItems.slice(0, 5).map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectTab(item.id)}
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${
-                    active ? "bg-blue-600 text-white" : "text-slate-500"
-                  }`}
-                >
-                  {item.label.split(" ")[0]}
-                </button>
-              );
-            })}
+          <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 py-1.5 flex justify-around">
+            {menuItems
+              .filter((m) => ["dashboard", "attendance", "approval", "cards", "payroll"].includes(m.id))
+              .map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectTab(item.id)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${
+                      active ? "bg-blue-600 text-white" : "text-slate-500"
+                    }`}
+                  >
+                    {item.id === "payroll" ? "급여·정산" : item.label.split(" ")[0]}
+                  </button>
+                );
+              })}
           </nav>
 
           {/* ==================================================================== */}
