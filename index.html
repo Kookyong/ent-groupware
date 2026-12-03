@@ -2586,7 +2586,7 @@
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 hidden sm:block">
-                    ㈜이앤티 · 에스피정보통신 통합 업무 포털
+                    ㈜이앤티 통합 업무 포털
                   </div>
                 </div>
               </div>
@@ -5334,10 +5334,19 @@
                 {/* TAB 9: 관리자 설정 / 내 계정 설정 (본인 로그인 비밀번호로 정산·손익 열람) */}
                 {/* ============================================================ */}
                 {!isDayWorker && activeTab === "admin" && (() => {
+                  const isCeoAccountLoggedIn =
+                    isCeo &&
+                    currentUser?.role === "대표" &&
+                    ((currentUser?.loginId || "").toLowerCase() === "ceo" || currentUser?.position === "대표이사");
+                  const isCeoRecord = (emp) =>
+                    emp.role === "대표" ||
+                    emp.position === "대표이사" ||
+                    (emp.loginId || "").toLowerCase() === "ceo";
+
                   const manageableMembers = employees.filter(
                     (e) =>
-                      (isCeo ? isVisibleCompany(e.companyId) : e.companyId === "ENT") &&
-                      (isCeo || e.role !== "대표")
+                      (isCeoAccountLoggedIn ? isVisibleCompany(e.companyId) : e.companyId === "ENT") &&
+                      (isCeoAccountLoggedIn || !isCeoRecord(e))
                   );
                   const pendingMembers = manageableMembers.filter((e) => e.status === "승인대기");
                   const filteredMembers = manageableMembers.filter((e) => {
@@ -5514,7 +5523,7 @@
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
                                   {filteredMembers.map((e) => {
-                                    const canSeePw = isCeo || e.id === currentUser.id;
+                                    const canSeePw = isCeoAccountLoggedIn || e.id === currentUser.id;
                                     return (
                                       <tr key={e.id} className="hover:bg-slate-50/70">
                                         <td className="py-2.5 px-3"><CompanyBadge companyId={e.companyId} /></td>
@@ -5553,7 +5562,7 @@
                                             >
                                               수정
                                             </button>
-                                            {e.role !== "대표" && (
+                                            {!isCeoRecord(e) && (
                                               <button
                                                 type="button"
                                                 onClick={() =>
@@ -6325,11 +6334,12 @@
                       <div>
                         <label className="block font-bold text-slate-600 mb-1">직급</label>
                         <select
+                          disabled={editMemberModal.role === "대표"}
                           value={editMemberModal.position || "사원"}
                           onChange={(e) => setEditMemberModal({ ...editMemberModal, position: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white disabled:bg-slate-100"
                         >
-                          {POSITIONS.map((p) => (
+                          {POSITIONS.filter((p) => isCeo || p !== "대표이사").map((p) => (
                             <option key={p} value={p}>{p}</option>
                           ))}
                         </select>
