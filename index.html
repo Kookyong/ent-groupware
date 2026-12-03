@@ -16,6 +16,7 @@
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <!-- Firebase 실시간 클라우드 동기화 SDK -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -59,7 +60,6 @@
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
     }
-    /* iOS Safari 입력 포커스 시 강제 화면 확대 방지 */
     @media screen and (max-width: 768px) {
       input, select, textarea {
         font-size: 16px !important;
@@ -182,6 +182,7 @@
         incentive: 0,
         bank: "기업은행",
         account: "",
+        corpCards: [],
         leaveTotal: 15,
         leaveUsed: 0,
         status: "승인완료",
@@ -196,9 +197,19 @@
     const fmtKRW = (n) => `${Math.round(Number(n) || 0).toLocaleString("ko-KR")}원`;
     const fmtNum = (n) => Math.round(Number(n) || 0).toLocaleString("ko-KR");
 
-    const maskRRN = (rrn = "") => {
-      if (!rrn) return "-";
-      if (rrn.includes("-") && rrn.length >= 13) return `${rrn.slice(0, 8)}******`;
+    const formatRRNInput = (val = "") => {
+      const digits = String(val).replace(/[^0-9]/g, "").slice(0, 13);
+      if (digits.length <= 6) return digits;
+      return `${digits.slice(0, 6)}-${digits.slice(6)}`;
+    };
+
+    const maskRRN = (rrn = "", unlocked = false) => {
+      if (!rrn || rrn === "-") return "-";
+      if (unlocked) return rrn;
+      const digits = String(rrn).replace(/[^0-9]/g, "");
+      if (digits.length >= 7) {
+        return `${digits.slice(0, 6)}-${digits.slice(6, 7)}******`;
+      }
       return rrn;
     };
 
@@ -226,8 +237,7 @@
           sessionStorage.removeItem(SESSION_KEY);
           localStorage.removeItem(SESSION_KEY);
         } else {
-          const str = JSON.stringify(data);
-          sessionStorage.setItem(SESSION_KEY, str);
+          sessionStorage.setItem(SESSION_KEY, JSON.stringify(data));
         }
       } catch (e) {}
     };
@@ -310,7 +320,6 @@
       return s;
     };
 
-    // 퇴직금 자동정산 (대표자 전용 조회)
     const calculateSeveranceInfo = (emp, attendanceList = [], targetMonth = "") => {
       if (!emp || emp.payType !== "근로소득" || !emp.joinDate) return null;
       const start = new Date(`${emp.joinDate}T00:00:00`);
@@ -339,7 +348,6 @@
       };
     };
 
-    // 월별 법정 표준 급여 · 4대보험 계산
     const calculatePayrollItem = (emp, attendanceList = [], targetMonth = "") => {
       const filteredAtt = attendanceList.filter(
         (a) => a.empId === emp.id && (!targetMonth || (a.date || "").startsWith(targetMonth))
@@ -543,7 +551,6 @@
       const saved = useMemo(() => loadLocalState(), []);
       const savedSession = useMemo(() => loadSession(), []);
 
-      // 실시간 클라우드 동기화 상태
       const [cloudReady, setCloudReady] = useState(false);
       const [cloudUser, setCloudUser] = useState(null);
       const isRemoteSyncingRef = useRef(false);
@@ -580,6 +587,12 @@
       const [pwInput, setPwInput] = useState("");
       const [pwError, setPwError] = useState("");
 
+      // 주민등록번호 마스킹 해제
+      const [isRrnUnlocked, setIsRrnUnlocked] = useState(false);
+      const [rrnUnlockModalOpen, setRrnUnlockModalOpen] = useState(false);
+      const [rrnPwInput, setRrnPwInput] = useState("");
+      const [rrnPwError, setRrnPwError] = useState("");
+
       // 토스트
       const [toast, setToast] = useState(null);
       const showToast = (msg, type = "success") => {
@@ -605,12 +618,16 @@
           name: e.id === "emp-admin" && e.name === "대표관리자" ? "(주)이앤티" : e.name,
           department: e.department === "경영지원팀" ? "경영지원담당" : e.department || "경영지원담당",
           position: e.position || (e.role === "대표" ? "대표이사" : "사원"),
+          corpCards: Array.isArray(e.corpCards) ? e.corpCards : [],
         }));
       });
       const [attendance, setAttendance] = useState(() => (Array.isArray(saved?.attendance) ? saved.attendance : []));
       const [approvals, setApprovals] = useState(() => (Array.isArray(saved?.approvals) ? saved.approvals : []));
       const [cards, setCards] = useState(() => (Array.isArray(saved?.cards) ? saved.cards : []));
       const [cardTxs, setCardTxs] = useState(() => (Array.isArray(saved?.cardTxs) ? saved.cardTxs : []));
+      const [cardUploadHistory, setCardUploadHistory] = useState(() =>
+        Array.isArray(saved?.cardUploadHistory) ? saved.cardUploadHistory : []
+      );
       const [vendorSettlements, setVendorSettlements] = useState(() =>
         Array.isArray(saved?.vendorSettlements) ? saved.vendorSettlements : []
       );
@@ -668,6 +685,7 @@
                 name: e.id === "emp-admin" && e.name === "대표관리자" ? "(주)이앤티" : e.name,
                 department: e.department === "경영지원팀" ? "경영지원담당" : e.department || "경영지원담당",
                 position: e.position || (e.role === "대표" ? "대표이사" : "사원"),
+                corpCards: Array.isArray(e.corpCards) ? e.corpCards : [],
               }))
             );
           }
@@ -675,6 +693,7 @@
           if (Array.isArray(data.approvals)) setApprovals(data.approvals);
           if (Array.isArray(data.cards)) setCards(data.cards);
           if (Array.isArray(data.cardTxs)) setCardTxs(data.cardTxs);
+          if (Array.isArray(data.cardUploadHistory)) setCardUploadHistory(data.cardUploadHistory);
           if (Array.isArray(data.vendorSettlements)) setVendorSettlements(data.vendorSettlements);
           if (Array.isArray(data.manualPayrollItems)) setManualPayrollItems(data.manualPayrollItems);
           if (data.payrollAttachments && typeof data.payrollAttachments === "object") {
@@ -694,6 +713,7 @@
             approvals: data.approvals || [],
             cards: data.cards || [],
             cardTxs: data.cardTxs || [],
+            cardUploadHistory: data.cardUploadHistory || [],
             vendorSettlements: data.vendorSettlements || [],
             manualPayrollItems: data.manualPayrollItems || [],
             payrollAttachments: data.payrollAttachments || {},
@@ -776,6 +796,7 @@
               approvals,
               cards,
               cardTxs: sanitizedCardTxs,
+              cardUploadHistory,
               vendorSettlements,
               manualPayrollItems,
               payrollAttachments: sanitizedPayrollAttachments,
@@ -796,6 +817,7 @@
           approvals,
           cards,
           cardTxs: sanitizedCardTxs,
+          cardUploadHistory,
           vendorSettlements,
           manualPayrollItems,
           payrollAttachments: sanitizedPayrollAttachments,
@@ -828,6 +850,7 @@
         approvals,
         cards,
         cardTxs,
+        cardUploadHistory,
         vendorSettlements,
         manualPayrollItems,
         payrollAttachments,
@@ -894,6 +917,7 @@
       const handleLogout = () => {
         setIsLoggedIn(false);
         setIsFinanceUnlocked(false);
+        setIsRrnUnlocked(false);
         setShowHiddenPnlMenu(false);
         setHiddenPnlModalOpen(false);
         setPwModalTargetTab(null);
@@ -903,6 +927,20 @@
         setLoginPwInput("");
         saveSession(null);
         showToast("안전하게 로그아웃되었습니다.");
+      };
+
+      const handleVerifyRrnUnlock = (e) => {
+        e.preventDefault();
+        const myPw = currentUser?.password || "1234";
+        if (rrnPwInput === myPw) {
+          setIsRrnUnlocked(true);
+          setRrnUnlockModalOpen(false);
+          setRrnPwInput("");
+          setRrnPwError("");
+          showToast("주민등록번호 마스킹이 해제되었습니다.");
+        } else {
+          setRrnPwError("본인 로그인 비밀번호와 일치하지 않습니다.");
+        }
       };
 
       // ============================================================================
@@ -1079,7 +1117,7 @@
       };
 
       // ============================================================================
-      // 5. 전자결재 (사인 등록 · 직급 포함 상신 대상 체크 · 담당전결 · 대표자 추가상신 · 양식별 폼 · 코멘트)
+      // 5. 전자결재
       // ============================================================================
       const [approvalSubTab, setApprovalSubTab] = useState("list");
       const [editingDocId, setEditingDocId] = useState(null);
@@ -1103,7 +1141,6 @@
       const [approvalCommentInput, setApprovalCommentInput] = useState("");
       const [docCommentDrafts, setDocCommentDrafts] = useState({});
 
-      // 사인 등록 패드 모달
       const [signatureModalEmp, setSignatureModalEmp] = useState(null);
       const sigCanvasRef = useRef(null);
       const isDrawingSigRef = useRef(false);
@@ -1475,22 +1512,77 @@
       };
 
       // ============================================================================
-      // 6. 법인카드 · 국민카드 승인내역서 업로드
+      // 6. 법인카드 · 국민카드 승인내역서 업로드 · 직원 다중 법인카드 연동
       // ============================================================================
       const [selectedTxIds, setSelectedTxIds] = useState([]);
       const [attachModalTxId, setAttachModalTxId] = useState(null);
       const [selectedCardFilter, setSelectedCardFilter] = useState("ALL");
       const [cardSearch, setCardSearch] = useState("");
       const [cardUploadTargetId, setCardUploadTargetId] = useState("AUTO");
+      const [resetCardsModalOpen, setResetCardsModalOpen] = useState(false);
       const [cardManualForm, setCardManualForm] = useState({
         companyId: "ENT",
         date: new Date().toISOString().slice(0, 10),
+        cardId: "",
         cardNo: "",
+        holderId: "",
+        bank: "KB국민법인",
         merchant: "",
         category: "식대/접대비",
         amount: "",
       });
       const kbCardFileInputRef = useRef(null);
+
+      const parseCsvRow = (line) => {
+        const result = [];
+        let cur = "";
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i += 1) {
+          const ch = line[i];
+          if (ch === '"') {
+            inQuotes = !inQuotes;
+          } else if (ch === "," && !inQuotes) {
+            result.push(cur.trim());
+            cur = "";
+          } else {
+            cur += ch;
+          }
+        }
+        result.push(cur.trim());
+        return result;
+      };
+
+      const employeeLinkedCards = useMemo(() => {
+        const list = [];
+        employees.forEach((emp) => {
+          (emp.corpCards || []).forEach((cc) => {
+            list.push({
+              id: cc.id,
+              companyId: emp.companyId || "ENT",
+              cardNo: cc.cardNo,
+              holderId: emp.id,
+              holderName: emp.name,
+              bank: cc.bank || "KB국민법인",
+            });
+          });
+        });
+        return list;
+      }, [employees]);
+
+      const combinedAllCards = useMemo(() => {
+        const map = new Map();
+        employeeLinkedCards.forEach((c) => {
+          const last4 = c.cardNo.replace(/[^0-9]/g, "").slice(-4) || c.cardNo;
+          map.set(`${c.holderId}_${last4}`, c);
+        });
+        cards.forEach((c) => {
+          const last4 = c.cardNo.replace(/[^0-9]/g, "").slice(-4) || c.cardNo;
+          if (!map.has(`${c.holderId}_${last4}`)) {
+            map.set(`${c.holderId}_${last4}`, c);
+          }
+        });
+        return Array.from(map.values());
+      }, [employeeLinkedCards, cards]);
 
       const handleAttachCardFiles = (txId, fileList) => {
         if (!fileList || fileList.length === 0) return;
@@ -1513,9 +1605,14 @@
           showToast("가맹점명과 승인금액을 입력해 주세요.", "error");
           return;
         }
-        const comp = isCeo ? cardManualForm.companyId : "ENT";
-        const cardNoLabel = normalizeCardNo(cardManualForm.cardNo) || "법인카드-직접입력";
-        let targetCard = cards.find((c) => c.cardNo === cardNoLabel && c.holderId === currentUser.id);
+        const pickedLinkedCard = combinedAllCards.find((c) => c.id === cardManualForm.cardId);
+        const comp = pickedLinkedCard ? pickedLinkedCard.companyId : isCeo ? cardManualForm.companyId : "ENT";
+        const cardNoLabel = pickedLinkedCard
+          ? pickedLinkedCard.cardNo
+          : normalizeCardNo(cardManualForm.cardNo) || "법인카드-직접입력";
+        let targetCard =
+          pickedLinkedCard ||
+          combinedAllCards.find((c) => c.cardNo === cardNoLabel && c.holderId === currentUser.id);
         if (!targetCard) {
           targetCard = {
             id: `card-man-${Date.now()}`,
@@ -1532,9 +1629,9 @@
             id: `ctx-man-${Date.now()}`,
             cardId: targetCard.id,
             cardNo: targetCard.cardNo,
-            companyId: comp,
-            holderId: currentUser.id,
-            holderName: currentUser.name,
+            companyId: targetCard.companyId || comp,
+            holderId: targetCard.holderId || currentUser.id,
+            holderName: targetCard.holderName || currentUser.name,
             date: cardManualForm.date || todayStr,
             merchant: cardManualForm.merchant.trim(),
             category: cardManualForm.category || classifyCardCategory(cardManualForm.merchant, ""),
@@ -1590,15 +1687,35 @@
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          const buf = await file.arrayBuffer();
-          let text = new TextDecoder("utf-8").decode(buf);
-          if (text.includes("")) text = new TextDecoder("euc-kr").decode(buf);
-          const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-          if (lines.length < 2) {
+          let rowsMatrix = [];
+          if (window.XLSX && (file.name.endsWith(".xlsx") || file.name.endsWith(".xls"))) {
+            const buf = await file.arrayBuffer();
+            const wb = window.XLSX.read(buf, { type: "array" });
+            const ws = wb.Sheets[wb.SheetNames[0]];
+            rowsMatrix = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+          } else {
+            const buf = await file.arrayBuffer();
+            let text = new TextDecoder("utf-8").decode(buf);
+            if (text.includes("")) text = new TextDecoder("euc-kr").decode(buf);
+            rowsMatrix = text
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .map((line) => parseCsvRow(line));
+          }
+          if (rowsMatrix.length < 2) {
             showToast("승인내역 데이터 행이 없습니다.", "error");
             return;
           }
-          const headers = lines[0].split(",").map((h) => h.replace(/^"|"$/g, "").trim());
+          let headerRowIdx = 0;
+          for (let r = 0; r < Math.min(rowsMatrix.length, 10); r += 1) {
+            const rowStr = rowsMatrix[r].join(" ");
+            if (rowStr.includes("승인일") || rowStr.includes("이용일") || rowStr.includes("가맹점") || rowStr.includes("승인금액")) {
+              headerRowIdx = r;
+              break;
+            }
+          }
+          const headers = rowsMatrix[headerRowIdx].map((h) => String(h || "").trim());
           const findIdx = (keys) => headers.findIndex((h) => keys.some((k) => h.includes(k)));
           const idxDate = findIdx(["승인일", "이용일", "거래일"]);
           const idxCard = findIdx(["카드번호", "카드"]);
@@ -1609,10 +1726,11 @@
 
           const newCardsToAdd = [];
           const parsedTxs = [];
-          const fallbackCard = cards.find((c) => c.id === cardUploadTargetId) || visibleCards[0] || cards[0];
+          const uploadBatchId = `up-${Date.now()}`;
+          const fallbackCard = combinedAllCards.find((c) => c.id === cardUploadTargetId) || combinedAllCards[0];
 
-          for (let i = 1; i < lines.length; i += 1) {
-            const cols = lines[i].split(",").map((c) => c.replace(/^"|"$/g, "").trim());
+          for (let i = headerRowIdx + 1; i < rowsMatrix.length; i += 1) {
+            const cols = rowsMatrix[i].map((c) => String(c ?? "").trim());
             if (cols.length < 2) continue;
             const statusVal = idxStatus >= 0 ? cols[idxStatus] : "";
             if (statusVal.includes("취소")) continue;
@@ -1627,7 +1745,7 @@
             let matchedCard = fallbackCard;
             if (cardUploadTargetId === "AUTO" || !matchedCard) {
               const last4 = rawCardNo.replace(/[^0-9]/g, "").slice(-4);
-              const found = [...cards, ...newCardsToAdd].find(
+              const found = [...combinedAllCards, ...newCardsToAdd].find(
                 (c) => last4 && c.cardNo.replace(/[^0-9]/g, "").endsWith(last4)
               );
               if (found) {
@@ -1648,6 +1766,7 @@
 
             parsedTxs.push({
               id: `ctx-kb-${Date.now()}-${i}`,
+              uploadBatchId,
               cardId: matchedCard.id,
               cardNo: matchedCard.cardNo,
               companyId: matchedCard.companyId,
@@ -1668,7 +1787,17 @@
           }
           if (newCardsToAdd.length > 0) setCards((prev) => [...prev, ...newCardsToAdd]);
           setCardTxs((prev) => [...parsedTxs, ...prev]);
-          showToast(`국민카드 승인내역 ${parsedTxs.length}건이 업로드되었습니다.`);
+          setCardUploadHistory((prev) => [
+            {
+              id: uploadBatchId,
+              fileName: file.name,
+              uploadedAt: `${todayStr} ${nowTime.toTimeString().slice(0, 5)}`,
+              count: parsedTxs.length,
+              totalAmount: parsedTxs.reduce((s, t) => s + t.amount, 0),
+            },
+            ...prev,
+          ]);
+          showToast(`'${file.name}' 승인내역 ${parsedTxs.length}건이 업로드되었습니다.`);
         } catch {
           showToast("파일 처리 중 오류가 발생했습니다.", "error");
         } finally {
@@ -1676,8 +1805,33 @@
         }
       };
 
+      const handleDeleteUploadBatch = (batchId, fileName) => {
+        setCardTxs((prev) => prev.filter((t) => t.uploadBatchId !== batchId));
+        setCardUploadHistory((prev) => prev.filter((b) => b.id !== batchId));
+        setSelectedTxIds([]);
+        showToast(`'${fileName}' 파일의 업로드 내역이 삭제되었습니다.`);
+      };
+
+      const handleBulkDeleteSelectedCardTxs = () => {
+        if (selectedTxIds.length === 0) return;
+        const count = selectedTxIds.length;
+        setCardTxs((prev) => prev.filter((t) => !selectedTxIds.includes(t.id)));
+        setSelectedTxIds([]);
+        showToast(`선택한 법인카드 사용내역 ${count}건이 삭제되었습니다.`);
+      };
+
+      const handleResetAllCardData = () => {
+        setCards([]);
+        setCardTxs([]);
+        setCardUploadHistory([]);
+        setSelectedTxIds([]);
+        setSelectedCardFilter("ALL");
+        setResetCardsModalOpen(false);
+        showToast("기존 법인카드 업로드 데이터 및 사용내역이 모두 초기화되었습니다.");
+      };
+
       // ============================================================================
-      // 7. 직원관리 · 퇴직금 자동정산 · 급여/4대보험 · 인사서류
+      // 7. 직원관리 · 퇴직금 자동정산 · 급여/4대보험 · 법인카드 · 인사 서류
       // ============================================================================
       const [empSearch, setEmpSearch] = useState("");
       const [empRoleFilter, setEmpRoleFilter] = useState("ALL");
@@ -1687,6 +1841,7 @@
         payType: "근로소득",
         bank: "기업은행",
         account: "",
+        rrn: "",
         basePay: 0,
         mealAllowance: 0,
         positionAllowance: 0,
@@ -1701,6 +1856,8 @@
         ei: 0,
         useCustomInsurance: false,
       });
+      const [hrNewCardBank, setHrNewCardBank] = useState("KB국민법인");
+      const [hrNewCardNo, setHrNewCardNo] = useState("");
       const [hrUploadCategory, setHrUploadCategory] = useState(HR_DOC_CATEGORIES[0]);
       const [hrUploadMemo, setHrUploadMemo] = useState("");
       const hrFileInputRef = useRef(null);
@@ -1716,6 +1873,7 @@
           payType: target.payType || "근로소득",
           bank: target.bank && target.bank !== "-" ? target.bank : "기업은행",
           account: target.account && target.account !== "-" ? target.account : "",
+          rrn: target.rrn && target.rrn !== "-" ? target.rrn : "",
           basePay: Number(target.basePay) || 0,
           mealAllowance: Number(target.mealAllowance) || 0,
           positionAllowance: Number(target.positionAllowance) || 0,
@@ -1803,6 +1961,7 @@
                 payType,
                 bank: (hrPayrollForm.bank || "").trim() || "기업은행",
                 account: (hrPayrollForm.account || "").trim(),
+                rrn: (hrPayrollForm.rrn || "").trim(),
                 basePay: computedBase,
                 mealAllowance: payType === "근로소득" ? Number(hrPayrollForm.mealAllowance) || 0 : 0,
                 positionAllowance: payType === "근로소득" ? Number(hrPayrollForm.positionAllowance) || 0 : 0,
@@ -1854,7 +2013,45 @@
           }, 300);
         }
 
-        showToast(`[${emp.name}] 급여 · 계좌 · 4대보험 수정 내용이 저장되어 급여·정산 및 모바일에 반영되었습니다.`);
+        showToast(`[${emp.name}] 급여 · 계좌 · 주민번호 · 4대보험 수정 내용이 저장되어 급여·정산 및 모바일에 반영되었습니다.`);
+      };
+
+      const handleAddEmpCorpCard = (emp) => {
+        if (!isAdminOrCeo || !emp) return;
+        const formatted = normalizeCardNo(hrNewCardNo);
+        if (!formatted) {
+          showToast("등록할 법인카드 번호를 입력해 주세요.", "error");
+          return;
+        }
+        const existing = emp.corpCards || [];
+        if (existing.some((c) => c.cardNo === formatted)) {
+          showToast("이미 해당 직원에게 등록된 법인카드 번호입니다.", "error");
+          return;
+        }
+        const newCardObj = {
+          id: `emp-card-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          bank: hrNewCardBank || "KB국민법인",
+          cardNo: formatted,
+        };
+        setEmployees((prev) =>
+          prev.map((item) =>
+            item.id === emp.id ? { ...item, corpCards: [...(item.corpCards || []), newCardObj] } : item
+          )
+        );
+        setHrNewCardNo("");
+        showToast(`[${emp.name}] 법인카드(${formatted})가 등록되어 법인카드 내역에 연동되었습니다.`);
+      };
+
+      const handleRemoveEmpCorpCard = (emp, cardId) => {
+        if (!isAdminOrCeo || !emp) return;
+        setEmployees((prev) =>
+          prev.map((item) =>
+            item.id === emp.id
+              ? { ...item, corpCards: (item.corpCards || []).filter((c) => c.id !== cardId) }
+              : item
+          )
+        );
+        showToast(`[${emp.name}] 법인카드가 삭제되었습니다.`);
       };
 
       const handleUploadEmpFiles = (empId, fileList) => {
@@ -1897,7 +2094,7 @@
       };
 
       // ============================================================================
-      // 8. 자재업체 정산 (다중 품목·규격·수량·단가, 현장명 제외)
+      // 8. 자재업체 정산
       // ============================================================================
       const [vendorMonthFilter, setVendorMonthFilter] = useState("ALL");
       const [vendorNameFilter, setVendorNameFilter] = useState("ALL");
@@ -2049,6 +2246,7 @@
           recordPayslipRead(item, false);
         }
       };
+
       const [manualModalOpen, setManualModalOpen] = useState(false);
       const [editingManualId, setEditingManualId] = useState(null);
       const [manualForm, setManualForm] = useState({
@@ -2266,9 +2464,9 @@
       }, [allPayrollItems, isCeo, currentUser.id, visibleCompanies]);
 
       const visibleCards = useMemo(() => {
-        if (isCeo) return cards.filter((c) => isVisibleCompany(c.companyId));
-        return cards.filter((c) => c.holderId === currentUser.id);
-      }, [cards, isCeo, currentUser.id, visibleCompanies]);
+        if (isCeo) return combinedAllCards.filter((c) => isVisibleCompany(c.companyId));
+        return combinedAllCards.filter((c) => c.holderId === currentUser.id);
+      }, [combinedAllCards, isCeo, currentUser.id, visibleCompanies]);
 
       const visibleCardTxs = useMemo(() => {
         if (isCeo) return cardTxs.filter((t) => isVisibleCompany(t.companyId));
@@ -2277,8 +2475,14 @@
 
       const filteredCardTxs = useMemo(() => {
         const q = cardSearch.trim().toLowerCase();
+        const selectedCardObj = selectedCardFilter === "ALL" ? null : visibleCards.find((c) => c.id === selectedCardFilter);
+        const selectedLast4 = selectedCardObj ? selectedCardObj.cardNo.replace(/[^0-9]/g, "").slice(-4) : "";
         return visibleCardTxs.filter((tx) => {
-          const matchCard = selectedCardFilter === "ALL" || tx.cardId === selectedCardFilter;
+          const matchCard =
+            selectedCardFilter === "ALL" ||
+            tx.cardId === selectedCardFilter ||
+            (selectedCardObj && tx.cardNo === selectedCardObj.cardNo) ||
+            (selectedLast4 && (tx.cardNo || "").replace(/[^0-9]/g, "").endsWith(selectedLast4));
           const matchQuery =
             !q ||
             (tx.merchant || "").toLowerCase().includes(q) ||
@@ -2287,7 +2491,7 @@
             (tx.cardNo || "").toLowerCase().includes(q);
           return matchCard && matchQuery;
         });
-      }, [visibleCardTxs, selectedCardFilter, cardSearch]);
+      }, [visibleCardTxs, visibleCards, selectedCardFilter, cardSearch]);
 
       const [bankUploadCompany, setBankUploadCompany] = useState("ENT");
       const [bankSearch, setBankSearch] = useState("");
@@ -2300,25 +2504,6 @@
         amount: "",
       });
       const bankFileInputRef = useRef(null);
-
-      const parseCsvRow = (line) => {
-        const result = [];
-        let cur = "";
-        let inQuotes = false;
-        for (let i = 0; i < line.length; i += 1) {
-          const ch = line[i];
-          if (ch === '"') {
-            inQuotes = !inQuotes;
-          } else if (ch === "," && !inQuotes) {
-            result.push(cur.trim());
-            cur = "";
-          } else {
-            cur += ch;
-          }
-        }
-        result.push(cur.trim());
-        return result;
-      };
 
       const handleBankFileUpload = async (e) => {
         const file = e.target.files?.[0];
@@ -2482,15 +2667,20 @@
           incentive: 0,
           bank: signupForm.bank || "기업은행",
           account: signupForm.account.trim() || "-",
+          corpCards: [],
           leaveTotal: signupForm.payType === "근로소득" ? 11 : 0,
           leaveUsed: 0,
-          status: "승인대기",
+          status: isLoggedIn && isAdminOrCeo ? "승인완료" : "승인대기",
           signatureData: "",
           avatarData: "",
         };
         setEmployees((prev) => [newMember, ...prev]);
         setSignupModalOpen(false);
-        showToast(`${newMember.name} ${newMember.position}님 회원가입 신청이 접수되었습니다.`);
+        showToast(
+          newMember.status === "승인완료"
+            ? `${newMember.name} ${newMember.position}님이 등록되었습니다.`
+            : `${newMember.name} ${newMember.position}님 회원가입 신청이 접수되었습니다.`
+        );
       };
 
       const handleMemberApproval = (empId, nextStatus) => {
@@ -2910,7 +3100,6 @@
       // ============================================================================
       return (
         <div className="min-h-[100dvh] bg-[#F5F7FB] text-slate-800 flex flex-col antialiased overflow-x-hidden">
-          {/* 상단 글로벌 헤더 (iOS 노치 Safe Area 대응) */}
           <header className="no-print sticky top-0 z-30 safe-top bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-3 sm:px-6 flex items-center">
             <div className="max-w-[1480px] w-full h-14 sm:h-16 mx-auto flex items-center justify-between gap-2 sm:gap-3">
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -3003,7 +3192,6 @@
             </div>
           </header>
 
-          {/* 모바일 전용 사업자 빠른 전환 바 (대표자 로그인 시) */}
           {isCeo && (
             <div className="no-print md:hidden bg-white border-b border-slate-200/80 px-3 py-2">
               <div className="grid grid-cols-3 w-full bg-slate-100 p-1 rounded-xl border border-slate-200/80 text-[11px] font-extrabold">
@@ -3033,7 +3221,6 @@
           )}
 
           <div className="flex-1 max-w-[1480px] w-full mx-auto flex">
-            {/* 좌측 사이드바 */}
             <aside
               className={`no-print ${
                 mobileMenuOpen
@@ -3158,7 +3345,6 @@
               </div>
             </aside>
 
-            {/* 메인 컨텐츠 */}
             <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-28 lg:pb-12">
               <div className="max-w-[1200px] mx-auto space-y-6">
                 {/* ============================================================ */}
@@ -3285,7 +3471,6 @@
                       </div>
                     )}
 
-                    {/* 최근 전자결재 & 실시간 GPS 출퇴근 요약 */}
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
                       <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
                         <div className="flex items-center justify-between">
@@ -3377,7 +3562,7 @@
                 )}
 
                 {/* ============================================================ */}
-                {/* TAB 2: 근태 · 연차 (GPS 현재 위치 연동 + 대표/담당 수정) */}
+                {/* TAB 2: 근태 · 연차 */}
                 {/* ============================================================ */}
                 {!isDayWorker && activeTab === "attendance" && (
                   <div className="space-y-6">
@@ -3680,7 +3865,6 @@
                           </div>
                         </div>
 
-                        {/* 결재 상신 대상 선택 체크박스 (직급 포함 표시) */}
                         <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-2">
                           <div className="font-black text-indigo-950">결재 상신 대상 선택 (체크)</div>
                           <div className="flex flex-wrap gap-2">
@@ -3714,7 +3898,6 @@
                           </div>
                         </div>
 
-                        {/* 양식별 맞춤 기안 폼 */}
                         {newDocType === "휴가신청서" ? (
                           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3">
                             <div>
@@ -4027,7 +4210,6 @@
                                       </div>
                                     </div>
 
-                                    {/* 3칸 결재란 (기안 · 담당 · 대표) */}
                                     <div className="grid grid-cols-3 border border-slate-300 rounded-xl overflow-hidden text-center text-[11px] shrink-0 bg-white">
                                       <div className="border-r border-slate-300 w-24">
                                         <div className="bg-slate-100 py-1 font-bold border-b border-slate-300">기안</div>
@@ -4082,7 +4264,6 @@
                                     </div>
                                   </div>
 
-                                  {/* 결재 액션 버튼 */}
                                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                                     <div className="flex flex-wrap gap-1.5">
                                       {canModifyOrDeleteDoc(doc) && (
@@ -4181,7 +4362,6 @@
                                     </div>
                                   </div>
 
-                                  {/* 상신자 · 결재자 자유 코멘트 스레드 */}
                                   <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
                                     <div className="font-extrabold text-slate-700">상신자 · 결재자 코멘트</div>
                                     {(doc.comments || []).map((c, idx) => (
@@ -4228,58 +4408,99 @@
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70">
                       <div>
                         <h1 className="text-xl font-black text-slate-900 tracking-tight">법인카드 · 국민카드 승인내역서 관리</h1>
-                        <p className="text-xs text-slate-500">국민카드 승인내역서 업로드, 영수증 첨부 및 지출결의 일괄 상신</p>
+                        <p className="text-xs text-slate-500">
+                          직원관리에 등록된 다중 법인카드와 연동되며, 업로드 파일 삭제·전체선택 일괄 삭제·전체 초기화를 지원합니다.
+                        </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleCreateCardApproval}
-                        className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold self-start"
-                      >
-                        선택 내역 지출결의 상신 ({selectedTxIds.length}건)
-                      </button>
-                    </div>
-
-                    <div className="bg-sky-50/80 border border-sky-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-black text-sky-950">국민카드 승인내역서 업로드:</span>
-                        <select
-                          value={cardUploadTargetId}
-                          onChange={(e) => setCardUploadTargetId(e.target.value)}
-                          className="px-3 py-1.5 rounded-xl border border-sky-200 bg-white font-bold"
-                        >
-                          <option value="AUTO">카드번호 자동 인식</option>
-                          {visibleCards.map((c) => (
-                            <option key={c.id} value={c.id}>{c.bank} ({c.cardNo})</option>
-                          ))}
-                        </select>
-                        <input
-                          ref={kbCardFileInputRef}
-                          type="file"
-                          accept=".xlsx,.xls,.csv"
-                          onChange={handleKbCardFileUpload}
-                          className="hidden"
-                        />
+                      <div className="flex flex-wrap gap-2">
+                        {isAdminOrCeo && (
+                          <button
+                            type="button"
+                            onClick={() => setResetCardsModalOpen(true)}
+                            className="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold"
+                          >
+                            법인카드 데이터 전체 초기화
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => kbCardFileInputRef.current?.click()}
-                          className="px-3.5 py-1.5 rounded-xl bg-sky-600 text-white font-extrabold"
+                          onClick={handleCreateCardApproval}
+                          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold"
                         >
-                          승인내역서 선택
+                          선택 내역 지출결의 상신 ({selectedTxIds.length}건)
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadCSV(
-                            "국민카드_승인내역_양식.csv",
-                            ["승인일자", "카드번호", "이용하신곳", "승인금액", "업종", "승인구분"],
-                            [["", "", "", "", "", "정상"]]
-                          )
-                        }
-                        className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold"
-                      >
-                        국민카드 양식 CSV
-                      </button>
+                    </div>
+
+                    <div className="bg-sky-50/80 border border-sky-200 rounded-2xl p-4 space-y-3 text-xs">
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-black text-sky-950">국민카드 승인내역서 업로드:</span>
+                          <select
+                            value={cardUploadTargetId}
+                            onChange={(e) => setCardUploadTargetId(e.target.value)}
+                            className="px-3 py-1.5 rounded-xl border border-sky-200 bg-white font-bold"
+                          >
+                            <option value="AUTO">카드번호 자동 인식 (직원 등록카드 매칭)</option>
+                            {visibleCards.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.holderName} · {c.bank} ({c.cardNo})
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            ref={kbCardFileInputRef}
+                            type="file"
+                            accept=".xlsx,.xls,.csv"
+                            onChange={handleKbCardFileUpload}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => kbCardFileInputRef.current?.click()}
+                            className="px-3.5 py-1.5 rounded-xl bg-sky-600 text-white font-extrabold"
+                          >
+                            승인내역서 선택
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadCSV(
+                              "국민카드_승인내역_양식.csv",
+                              ["승인일자", "카드번호", "이용하신곳", "승인금액", "업종", "승인구분"],
+                              [["", "", "", "", "", "정상"]]
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold self-start"
+                        >
+                          국민카드 양식 CSV
+                        </button>
+                      </div>
+
+                      {cardUploadHistory.length > 0 && (
+                        <div className="pt-2.5 border-t border-sky-200/70 flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sky-900">업로드된 파일:</span>
+                          {cardUploadHistory.map((batch) => (
+                            <div
+                              key={batch.id}
+                              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-sky-200 shadow-sm"
+                            >
+                              <span className="font-extrabold text-slate-800">{batch.fileName}</span>
+                              <span className="text-slate-400 font-mono">
+                                ({batch.count}건 · {fmtKRW(batch.totalAmount)})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteUploadBatch(batch.id, batch.fileName)}
+                                className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold text-[11px]"
+                              >
+                                파일 삭제
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <form
@@ -4301,13 +4522,18 @@
                         onChange={(e) => setCardManualForm({ ...cardManualForm, date: e.target.value })}
                         className="px-3 py-2 rounded-xl border border-slate-200"
                       />
-                      <input
-                        type="text"
-                        value={cardManualForm.cardNo}
-                        onChange={(e) => setCardManualForm({ ...cardManualForm, cardNo: e.target.value })}
-                        placeholder="카드번호 끝4자리 (선택)"
-                        className="px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                      />
+                      <select
+                        value={cardManualForm.cardId}
+                        onChange={(e) => setCardManualForm({ ...cardManualForm, cardId: e.target.value })}
+                        className="px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
+                      >
+                        <option value="">등록된 법인카드 선택</option>
+                        {visibleCards.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.holderName} · {c.bank} ({c.cardNo})
+                          </option>
+                        ))}
+                      </select>
                       <input
                         type="text"
                         value={cardManualForm.merchant}
@@ -4358,8 +4584,14 @@
                       </button>
                       {visibleCards.map((c) => {
                         const active = selectedCardFilter === c.id;
+                        const cLast4 = c.cardNo.replace(/[^0-9]/g, "").slice(-4);
                         const cardSum = visibleCardTxs
-                          .filter((t) => t.cardId === c.id)
+                          .filter(
+                            (t) =>
+                              t.cardId === c.id ||
+                              t.cardNo === c.cardNo ||
+                              (cLast4 && (t.cardNo || "").replace(/[^0-9]/g, "").endsWith(cLast4))
+                          )
                           .reduce((s, t) => s + t.amount, 0);
                         return (
                           <button
@@ -4382,9 +4614,34 @@
 
                     <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-bold text-slate-600">
-                          필터 합계: <strong className="text-sky-700 font-mono">{fmtKRW(filteredCardTxs.reduce((s, t) => s + t.amount, 0))}</strong>
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allFilteredIds = filteredCardTxs.map((t) => t.id);
+                              const isAllSelected =
+                                allFilteredIds.length > 0 && allFilteredIds.every((id) => selectedTxIds.includes(id));
+                              setSelectedTxIds(isAllSelected ? [] : allFilteredIds);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold"
+                          >
+                            {filteredCardTxs.length > 0 && filteredCardTxs.every((t) => selectedTxIds.includes(t.id))
+                              ? "전체 선택 해제"
+                              : `조회 내역 전체 선택 (${filteredCardTxs.length}건)`}
+                          </button>
+                          {selectedTxIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleBulkDeleteSelectedCardTxs}
+                              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold"
+                            >
+                              선택 내역 일괄 삭제 ({selectedTxIds.length}건)
+                            </button>
+                          )}
+                          <span className="font-bold text-slate-600">
+                            필터 합계: <strong className="text-sky-700 font-mono">{fmtKRW(filteredCardTxs.reduce((s, t) => s + t.amount, 0))}</strong>
+                          </span>
+                        </div>
                         <input
                           type="text"
                           value={cardSearch}
@@ -4397,13 +4654,25 @@
                         <table className="w-full text-xs">
                           <thead>
                             <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold">
-                              <th className="py-2.5 px-3 text-center">선택</th>
+                              <th className="py-2.5 px-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={filteredCardTxs.length > 0 && filteredCardTxs.every((t) => selectedTxIds.includes(t.id))}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedTxIds(filteredCardTxs.map((t) => t.id));
+                                    } else {
+                                      setSelectedTxIds([]);
+                                    }
+                                  }}
+                                />
+                              </th>
                               <th className="py-2.5 px-3 text-left">승인일자</th>
                               <th className="py-2.5 px-3 text-left">카드 / 소지자</th>
                               <th className="py-2.5 px-3 text-left">가맹점</th>
                               <th className="py-2.5 px-3 text-center">계정과목</th>
                               <th className="py-2.5 px-3 text-right">승인금액</th>
-                              <th className="py-2.5 px-3 text-center">영수증 · 상태</th>
+                              <th className="py-2.5 px-3 text-center">증빙 · 삭제</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -4438,13 +4707,25 @@
                                   </td>
                                   <td className="py-2.5 px-3 text-right font-mono font-black">{fmtKRW(tx.amount)}</td>
                                   <td className="py-2.5 px-3 text-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => setAttachModalTxId(tx.id)}
-                                      className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 font-bold"
-                                    >
-                                      증빙({tx.receipts.length})
-                                    </button>
+                                    <div className="flex items-center justify-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAttachModalTxId(tx.id)}
+                                        className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 font-bold"
+                                      >
+                                        증빙({(tx.receipts || []).length})
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCardTxs((prev) => prev.filter((x) => x.id !== tx.id));
+                                          setSelectedTxIds((prev) => prev.filter((id) => id !== tx.id));
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-bold"
+                                      >
+                                        삭제
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               ))
@@ -4457,7 +4738,7 @@
                 )}
 
                 {/* ============================================================ */}
-                {/* TAB 4-2: 조직도 (임직원 데이터 기반 자동 트리 구성) */}
+                {/* TAB 4-2: 조직도 */}
                 {/* ============================================================ */}
                 {!isDayWorker && activeTab === "org_chart" && (() => {
                   const posRank = { 대표이사: 1, 대표: 2, 담당: 3, 차장: 4, 과장: 5, 대리: 6, 사원: 7 };
@@ -4596,7 +4877,7 @@
                 })()}
 
                 {/* ============================================================ */}
-                {/* TAB 5: 직원관리 · 퇴직금 자동정산 · 급여/4대보험 · 인사 서류 (대표자 전용) */}
+                {/* TAB 5: 직원관리 · 퇴직금 자동정산 · 급여/계좌 · 법인카드 · 인사 서류 */}
                 {/* ============================================================ */}
                 {!isDayWorker && isCeo && activeTab === "employees" && (() => {
                   const baseEmployees = employees.filter((e) => isVisibleCompany(e.companyId));
@@ -4633,35 +4914,57 @@
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70">
                         <div>
                           <h1 className="text-xl font-black text-slate-900 tracking-tight">
-                            직원관리 · 퇴직금 자동정산 · 급여/계좌 · 인사 서류
+                            직원관리 · 퇴직금 자동정산 · 급여/계좌 · 법인카드
                           </h1>
                           <p className="text-xs text-slate-500">
-                            직원별 급여·수당·계좌번호·4대보험 수정(급여·정산 명세서 즉시 연동) 및 퇴직금·인사 서류를 관리합니다.
+                            직원별 급여·수당·계좌번호·주민번호·법인카드 등록(법인카드/급여·정산 즉시 연동) 및 퇴직금을 관리합니다.
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadCSV(
-                              "ENT_직원명부.csv",
-                              ["사업자", "부서", "성명", "직급", "권한", "세무구분", "기본급", "은행", "계좌번호"],
-                              baseEmployees.map((e) => [
-                                e.companyId === "SP" ? "에스피정보통신" : "㈜이앤티",
-                                e.department || "경영지원담당",
-                                e.name,
-                                e.position || "",
-                                e.role,
-                                e.payType,
-                                e.basePay,
-                                e.bank,
-                                e.account,
-                              ])
-                            )
-                          }
-                          className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold self-start"
-                        >
-                          직원명부 CSV 출력
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isRrnUnlocked) {
+                                setIsRrnUnlocked(false);
+                                showToast("주민등록번호 마스킹이 다시 잠겼습니다.");
+                              } else {
+                                setRrnPwInput("");
+                                setRrnPwError("");
+                                setRrnUnlockModalOpen(true);
+                              }
+                            }}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border ${
+                              isRrnUnlocked
+                                ? "bg-amber-50 border-amber-300 text-amber-900"
+                                : "bg-white border-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {isRrnUnlocked ? "🔓 주민번호 마스킹 잠금" : "🔒 주민번호 마스킹 해제"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadCSV(
+                                "ENT_직원명부.csv",
+                                ["사업자", "부서", "성명", "직급", "권한", "세무구분", "기본급", "은행", "계좌번호"],
+                                baseEmployees.map((e) => [
+                                  e.companyId === "SP" ? "에스피정보통신" : "㈜이앤티",
+                                  e.department || "경영지원담당",
+                                  e.name,
+                                  e.position || "",
+                                  e.role,
+                                  e.payType,
+                                  e.basePay,
+                                  e.bank,
+                                  e.account,
+                                ])
+                              )
+                            }
+                            className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold"
+                          >
+                            직원명부 CSV 출력
+                          </button>
+                        </div>
                       </div>
 
                       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -4719,7 +5022,7 @@
                                     {emp.name} {emp.position || ""}
                                   </span>
                                   <span className="text-[11px] font-bold text-indigo-600">
-                                    서류 {(employeeFiles[emp.id] || []).length}건
+                                    카드 {(emp.corpCards || []).length} · 서류 {(employeeFiles[emp.id] || []).length}
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-slate-500 mt-1">
@@ -4783,14 +5086,14 @@
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                                 <h2 className="text-sm font-black text-slate-900">
-                                  [{activeEmp.name}] 급여 · 계좌 · 4대보험 수정 입력
+                                  [{activeEmp.name}] 급여 · 계좌 · 주민번호 · 4대보험 수정 입력
                                 </h2>
                                 <span className="text-[11px] font-bold text-blue-600">
                                   수정 저장 시 급여·정산 명세서와 모바일에 즉시 연동됩니다
                                 </span>
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                                 <div>
                                   <label className="block font-bold text-slate-600 mb-1">급여 은행</label>
                                   <select
@@ -4812,6 +5115,24 @@
                                     placeholder="계좌번호를 입력하세요 (예: 123-456789-01-012)"
                                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
                                   />
+                                </div>
+                                <div>
+                                  <label className="block font-bold text-slate-600 mb-1">주민등록번호</label>
+                                  {isRrnUnlocked ? (
+                                    <input
+                                      type="text"
+                                      value={hrPayrollForm.rrn}
+                                      onChange={(e) =>
+                                        handleHrPayrollFieldChange("rrn", formatRRNInput(e.target.value), activeEmp)
+                                      }
+                                      placeholder="000000-0000000"
+                                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-amber-50/30 font-mono font-bold"
+                                    />
+                                  ) : (
+                                    <div className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold text-slate-600">
+                                      {maskRRN(hrPayrollForm.rrn, false)}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
 
@@ -5002,6 +5323,81 @@
                               })()}
                             </form>
 
+                            {/* 직원별 다중 법인카드 등록 · 연동 관리 */}
+                            <div className="bg-white rounded-2xl border border-sky-200/90 p-5 shadow-sm space-y-3 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                                <div>
+                                  <h2 className="text-sm font-black text-slate-900">
+                                    [{activeEmp.name}] 보유 법인카드 등록 (다중 등록 · 법인카드 메뉴 연동)
+                                  </h2>
+                                  <p className="text-[11px] text-slate-500">
+                                    등록된 법인카드 번호는 법인카드 메뉴의 보유 카드 필터 및 승인내역서 자동 매칭에 바로 연동됩니다.
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectTab("cards")}
+                                  className="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-700 border border-sky-200 font-extrabold"
+                                >
+                                  법인카드 내역 확인 →
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-sky-50/60 border border-sky-100">
+                                <select
+                                  value={hrNewCardBank}
+                                  onChange={(e) => setHrNewCardBank(e.target.value)}
+                                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"
+                                >
+                                  <option value="KB국민법인">KB국민법인</option>
+                                  <option value="IBK기업법인">IBK기업법인</option>
+                                  <option value="신한법인">신한법인</option>
+                                  <option value="우리법인">우리법인</option>
+                                  <option value="하나법인">하나법인</option>
+                                  <option value="농협법인">농협법인</option>
+                                  <option value="삼성법인">삼성법인</option>
+                                  <option value="현대법인">현대법인</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  value={hrNewCardNo}
+                                  onChange={(e) => setHrNewCardNo(e.target.value)}
+                                  placeholder="법인카드 번호 (16자리 또는 끝 4자리)"
+                                  className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddEmpCorpCard(activeEmp)}
+                                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold"
+                                >
+                                  + 법인카드 추가
+                                </button>
+                              </div>
+                              {(activeEmp.corpCards || []).length === 0 ? (
+                                <div className="py-3 text-center text-slate-400">
+                                  등록된 법인카드가 없습니다. 위 입력창에서 카드번호를 추가해 주세요.
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap gap-2">
+                                  {(activeEmp.corpCards || []).map((cc) => (
+                                    <div
+                                      key={cc.id}
+                                      className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-sky-50 border border-sky-200"
+                                    >
+                                      <span className="font-extrabold text-sky-900">{cc.bank}</span>
+                                      <span className="font-mono font-bold text-slate-700">{cc.cardNo}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveEmpCorpCard(activeEmp, cc.id)}
+                                        className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold text-[11px]"
+                                      >
+                                        삭제
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
                             {/* 인사 서류 첨부/다운로드 */}
                             <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3 text-xs">
                               <h2 className="text-sm font-black text-slate-900">[{activeEmp.name}] 인사 · 증빙 서류</h2>
@@ -5068,7 +5464,7 @@
                 })()}
 
                 {/* ============================================================ */}
-                {/* TAB 6: 자재업체 정산 (다중 품목·규격·수량·단가, 현장명 제외, 업체별 요약카드 포함) */}
+                {/* TAB 6: 자재업체 정산 */}
                 {/* ============================================================ */}
                 {!isDayWorker && isAdminOrCeo && activeTab === "vendors" && (
                   !isFinanceUnlocked ? (
@@ -5296,7 +5692,6 @@
                           </form>
                         )}
 
-                        {/* 필터 바 */}
                         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
                           <div className="flex flex-wrap gap-2">
                             <select
@@ -5345,7 +5740,6 @@
                           </div>
                         </div>
 
-                        {/* 자재업체별 요약 카드 목록 */}
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                           {allVendorNames.map((vName) => {
                             const vRows = baseVendors.filter(
@@ -5384,7 +5778,6 @@
                           })}
                         </div>
 
-                        {/* 그룹별 정산 내역 테이블 */}
                         <div className="space-y-4">
                           {Object.keys(groupedMap).length === 0 ? (
                             <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-xs text-slate-400">
@@ -5537,7 +5930,7 @@
                 )}
 
                 {/* ============================================================ */}
-                {/* TAB 7: 급여 · 정산 (월별 조회 & 법정 표준 급여명세서) */}
+                {/* TAB 7: 급여 · 정산 */}
                 {/* ============================================================ */}
                 {activeTab === "payroll" && (
                   !isFinanceUnlocked ? (
@@ -6017,7 +6410,7 @@
                 )}
 
                 {/* ============================================================ */}
-                {/* TAB 9: 관리자 설정 / 내 계정 설정 (본인 로그인 비밀번호로 정산·손익 열람) */}
+                {/* TAB 9: 관리자 설정 / 내 계정 설정 */}
                 {/* ============================================================ */}
                 {activeTab === "admin" && (() => {
                   const isCeoAccountLoggedIn =
@@ -6057,24 +6450,40 @@
                           </h1>
                           <p className="text-xs text-slate-500">
                             {isCeo
-                              ? "대표자 권한으로 전체 직원의 아이디·비밀번호를 조회·수정하고 부서 및 가입 승인을 관리합니다."
+                              ? "대표자 권한으로 전체 직원의 아이디·비밀번호·주민번호를 조회·수정하고 부서 및 가입 승인을 관리합니다."
                               : isAdminOrCeo
-                              ? "담당 권한으로 회원가입 승인 및 부서 관리를 처리할 수 있습니다. (타 직원 비밀번호는 본인만 수정 가능)"
+                              ? "담당 권한으로 회원가입 승인 및 부서 관리를 처리할 수 있습니다."
                               : "본인의 로그인 비밀번호와 급여 계좌 정보를 수정할 수 있습니다."}
                           </p>
                         </div>
                         {isAdminOrCeo && (
-                          <button
-                            type="button"
-                            onClick={() => setSignupModalOpen(true)}
-                            className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-extrabold self-start"
-                          >
-                            + 신규 회원 등록
-                          </button>
+                          <div className="flex flex-wrap gap-2 self-start">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isRrnUnlocked) {
+                                  setIsRrnUnlocked(false);
+                                } else {
+                                  setRrnPwInput("");
+                                  setRrnPwError("");
+                                  setRrnUnlockModalOpen(true);
+                                }
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-extrabold"
+                            >
+                              {isRrnUnlocked ? "🔓 주민번호 잠금" : "🔒 주민번호 마스킹 해제"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSignupModalOpen(true)}
+                              className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-extrabold"
+                            >
+                              + 신규 회원 등록
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      {/* 본인 로그인 비밀번호 변경 */}
                       <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3 text-xs">
                         <h2 className="text-sm font-black text-slate-900">
                           🔑 내 로그인 비밀번호 변경 ({currentUser.name} {currentUser.position || currentRole} · 아이디:{" "}
@@ -6106,7 +6515,6 @@
 
                       {isAdminOrCeo && (
                         <>
-                          {/* 부서 관리 */}
                           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <h2 className="text-sm font-black text-slate-900">소속 부서 관리</h2>
@@ -6135,7 +6543,6 @@
                             </div>
                           </div>
 
-                          {/* 가입 승인대기 */}
                           {pendingMembers.length > 0 && (
                             <div className="bg-amber-50/80 rounded-2xl border border-amber-200 p-5 space-y-3 text-xs">
                               <h2 className="text-sm font-black text-amber-950">신규 가입 승인대기 ({pendingMembers.length}건)</h2>
@@ -6170,11 +6577,20 @@
                             </div>
                           )}
 
-                          {/* 회원 및 계정 목록 */}
                           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <h2 className="text-sm font-black text-slate-900">회원 및 계정 목록</h2>
                               <div className="flex flex-wrap gap-2">
+                                <select
+                                  value={memberStatusFilter}
+                                  onChange={(e) => setMemberStatusFilter(e.target.value)}
+                                  className="px-3 py-1.5 rounded-xl border border-slate-200 font-bold"
+                                >
+                                  <option value="ALL">전체 상태</option>
+                                  <option value="승인완료">승인완료</option>
+                                  <option value="승인대기">승인대기</option>
+                                  <option value="반려/정지">반려/정지</option>
+                                </select>
                                 <select
                                   value={memberDeptFilter}
                                   onChange={(e) => setMemberDeptFilter(e.target.value)}
@@ -6202,6 +6618,7 @@
                                     <th className="py-2.5 px-3 text-left">사업자</th>
                                     <th className="py-2.5 px-3 text-left">성명 / 직급</th>
                                     <th className="py-2.5 px-3 text-left">로그인 아이디 / 비밀번호</th>
+                                    <th className="py-2.5 px-3 text-left">주민등록번호</th>
                                     <th className="py-2.5 px-3 text-left">소속 부서 / 권한</th>
                                     <th className="py-2.5 px-3 text-center">상태</th>
                                     <th className="py-2.5 px-3 text-center">관리</th>
@@ -6222,6 +6639,7 @@
                                             / {canSeePw ? e.password : "•••••••• (비공개)"}
                                           </span>
                                         </td>
+                                        <td className="py-2.5 px-3 font-mono">{maskRRN(e.rrn, isRrnUnlocked)}</td>
                                         <td className="py-2.5 px-3">
                                           <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold mr-1">
                                             {e.department || "경영지원담당"}
@@ -6277,7 +6695,7 @@
             </main>
           </div>
 
-          {/* 모바일 하단 빠른 탭 바 (Android 제스처 바 · iOS 홈 인디케이터 Safe Area 대응) */}
+          {/* 모바일 하단 빠른 탭 바 */}
           <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 safe-bottom bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1.5 flex items-center justify-around shadow-[0_-4px_20px_rgba(15,23,42,0.05)]">
             {menuItems
               .filter((m) => ["dashboard", "attendance", "approval", "cards", "payroll"].includes(m.id))
@@ -6740,7 +7158,7 @@
                   </div>
                   <div>
                     <div className="text-slate-400">주민/사업자번호</div>
-                    <div className="font-mono font-bold mt-0.5">{maskRRN(payslipModalItem.rrn)}</div>
+                    <div className="font-mono font-bold mt-0.5">{maskRRN(payslipModalItem.rrn, isRrnUnlocked)}</div>
                   </div>
                   <div>
                     <div className="text-slate-400">산출근거</div>
@@ -6849,7 +7267,7 @@
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 L: 근태 기록 수정 모달 (대표 · 담당 전용) */}
+          {/* 모달 L: 근태 기록 수정 모달 */}
           {/* ==================================================================== */}
           {editingAttendanceModal && isAdminOrCeo && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
@@ -7418,18 +7836,16 @@
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">권한</label>
-                    <select
-                      disabled={editMemberModal.role === "대표"}
-                      value={editMemberModal.role}
-                      onChange={(e) => setEditMemberModal({ ...editMemberModal, role: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                    >
-                      {ROLES.filter((r) => isCeo || r !== "대표").map((r) => (
-                        <option key={r} value={r}>{r}</option>
-                      ))}
-                    </select>
+                  <div className="col-span-2">
+                    <label className="block font-bold text-slate-600 mb-1">주민등록번호</label>
+                    <input
+                      type="text"
+                      value={isRrnUnlocked ? (editMemberModal.rrn === "-" ? "" : editMemberModal.rrn || "") : maskRRN(editMemberModal.rrn, false)}
+                      disabled={!isRrnUnlocked}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, rrn: formatRRNInput(e.target.value) })}
+                      placeholder="000000-0000000"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
                   </div>
                   {isCeo && (
                     <>
@@ -7519,6 +7935,70 @@
           )}
 
           {/* ==================================================================== */}
+          {/* 모달 P: 주민등록번호 마스킹 해제 & 법인카드 전체 초기화 모달 */}
+          {/* ==================================================================== */}
+          {rrnUnlockModalOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-center">
+                <h3 className="text-base font-black text-slate-900">주민등록번호 마스킹 해제</h3>
+                <p className="text-xs text-slate-500">
+                  <strong>{currentUser.name}</strong>님의 본인 로그인 비밀번호를 입력하면 뒷자리가 표시됩니다.
+                </p>
+                <form onSubmit={handleVerifyRrnUnlock} className="space-y-3">
+                  <input
+                    type="password"
+                    autoFocus
+                    value={rrnPwInput}
+                    onChange={(e) => setRrnPwInput(e.target.value)}
+                    placeholder="본인 비밀번호 입력"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-center font-bold"
+                  />
+                  {rrnPwError && <div className="text-xs font-bold text-rose-600">{rrnPwError}</div>}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRrnUnlockModalOpen(false)}
+                      className="py-2.5 rounded-xl border border-slate-200 text-xs font-bold"
+                    >
+                      취소
+                    </button>
+                    <button type="submit" className="py-2.5 rounded-xl bg-amber-600 text-white text-xs font-extrabold">
+                      마스킹 해제
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {resetCardsModalOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-center">
+                <h3 className="text-base font-black text-rose-700">법인카드 데이터 전체 초기화</h3>
+                <p className="text-xs text-slate-600">
+                  기존에 업로드된 모든 국민카드 승인내역서 파일 이력과 사용내역이 삭제됩니다. 계속하시겠습니까?
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResetCardsModalOpen(false)}
+                    className="py-2.5 rounded-xl border border-slate-200 text-xs font-bold"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetAllCardData}
+                    className="py-2.5 rounded-xl bg-rose-600 text-white text-xs font-extrabold"
+                  >
+                    전체 초기화 실행
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================================================================== */}
           {/* 모달 K: 법인카드 증빙 첨부 모달 */}
           {/* ==================================================================== */}
           {attachModalTxId && (() => {
@@ -7545,7 +8025,7 @@
                     />
                   </label>
                   <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                    {targetTx.receipts.map((rc) => (
+                    {(targetTx.receipts || []).map((rc) => (
                       <div key={rc.id} className="p-2.5 rounded-xl border border-slate-200 flex justify-between items-center">
                         <span className="font-bold truncate">{rc.name}</span>
                         <button
@@ -7553,7 +8033,7 @@
                           onClick={() =>
                             setCardTxs((prev) =>
                               prev.map((t) =>
-                                t.id === targetTx.id ? { ...t, receipts: t.receipts.filter((r) => r.id !== rc.id) } : t
+                                t.id === targetTx.id ? { ...t, receipts: (t.receipts || []).filter((r) => r.id !== rc.id) } : t
                               )
                             )
                           }
@@ -7682,7 +8162,7 @@
             </div>
           )}
 
-          {/* 토스트 알림 (모바일 하단 탭 바 위로 표시) */}
+          {/* 토스트 알림 */}
           {toast && (
             <div
               className={`no-print fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-4 z-50 px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold text-white text-center sm:text-left ${
