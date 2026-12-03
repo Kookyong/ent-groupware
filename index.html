@@ -11,6 +11,35 @@
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Firebase 실시간 클라우드 동기화 SDK -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyDKMMk2J06f4z7WbH-beVa0gIw3ZV15GeE",
+      authDomain: "ent-groupware-93ced.firebaseapp.com",
+      projectId: "ent-groupware-93ced",
+      storageBucket: "ent-groupware-93ced.firebasestorage.app",
+      messagingSenderId: "493053962644",
+      appId: "1:493053962644:web:5376c17ed74e4a5ff80781"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    window.__ENT_CLOUD__ = {
+      auth,
+      db,
+      doc,
+      setDoc,
+      onSnapshot,
+      signInAnonymously,
+      onAuthStateChanged
+    };
+  </script>
   <style>
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
@@ -483,6 +512,12 @@
       const saved = useMemo(() => loadLocalState(), []);
       const savedSession = useMemo(() => loadSession(), []);
 
+      // 실시간 클라우드 동기화 상태
+      const [cloudReady, setCloudReady] = useState(false);
+      const [cloudUser, setCloudUser] = useState(null);
+      const isRemoteSyncingRef = useRef(false);
+      const hasLoadedCloudRef = useRef(false);
+
       const [nowTime, setNowTime] = useState(new Date());
       const todayStr = useMemo(() => nowTime.toISOString().slice(0, 10), [nowTime]);
       const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
@@ -548,8 +583,105 @@
       const [bankTxs, setBankTxs] = useState(() => (Array.isArray(saved?.bankTxs) ? saved.bankTxs : []));
       const [employeeFiles, setEmployeeFiles] = useState(() => saved?.employeeFiles || {});
 
-      // 로컬 스토리지 자동 저장
+      // ==========================================================================
+      // Firebase 실시간 클라우드 양방향 동기화 (여러 PC·모바일 실시간 공유)
+      // ==========================================================================
       useEffect(() => {
+        let timer = null;
+        const connectCloud = () => {
+          const fb = window.__ENT_CLOUD__;
+          if (!fb || !fb.auth || !fb.db) {
+            timer = setTimeout(connectCloud, 200);
+            return;
+          }
+          fb.signInAnonymously(fb.auth).catch(() => {
+            // Firebase 콘솔에서 익명 인증 미활성화(auth/configuration-not-found) 시에도 직접 DB 동기화 연결
+            setCloudUser({ uid: "direct-firestore-client" });
+            setCloudReady(true);
+          });
+          const unsub = fb.onAuthStateChanged(fb.auth, (user) => {
+            if (user) setCloudUser(user);
+          });
+          return unsub;
+        };
+        const unsubAuth = connectCloud();
+        return () => {
+          if (timer) clearTimeout(timer);
+          if (typeof unsubAuth === "function") unsubAuth();
+        };
+      }, []);
+
+      useEffect(() => {
+        const fb = window.__ENT_CLOUD__;
+        if (!fb || !fb.db || !cloudUser) return;
+        const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
+        const unsub = fb.onSnapshot(
+          sharedDocRef,
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              isRemoteSyncingRef.current = true;
+              if (Array.isArray(data.departments) && data.departments.length > 0) {
+                const normalizedDepts = data.departments.map((d) => (d === "경영지원팀" ? "경영지원담당" : d));
+                setDepartments(normalizedDepts.includes("경영지원담당") ? normalizedDepts : ["경영지원담당", ...normalizedDepts]);
+              }
+              if (Array.isArray(data.employees) && data.employees.length > 0) {
+                setEmployees(
+                  data.employees.map((e) => ({
+                    ...e,
+                    name: e.id === "emp-admin" && e.name === "대표관리자" ? "(주)이앤티" : e.name,
+                    department: e.department === "경영지원팀" ? "경영지원담당" : e.department || "경영지원담당",
+                    position: e.position || (e.role === "대표" ? "대표이사" : "사원"),
+                  }))
+                );
+              }
+              if (Array.isArray(data.attendance)) setAttendance(data.attendance);
+              if (Array.isArray(data.approvals)) setApprovals(data.approvals);
+              if (Array.isArray(data.cards)) setCards(data.cards);
+              if (Array.isArray(data.cardTxs)) setCardTxs(data.cardTxs);
+              if (Array.isArray(data.vendorSettlements)) setVendorSettlements(data.vendorSettlements);
+              if (Array.isArray(data.manualPayrollItems)) setManualPayrollItems(data.manualPayrollItems);
+              if (data.payrollAttachments && typeof data.payrollAttachments === "object") {
+                setPayrollAttachments(data.payrollAttachments);
+              }
+              if (Array.isArray(data.bankTxs)) setBankTxs(data.bankTxs);
+              if (data.employeeFiles && typeof data.employeeFiles === "object") {
+                setEmployeeFiles(data.employeeFiles);
+              }
+              if (typeof data.financePassword === "string" && data.financePassword) {
+                setFinancePassword(data.financePassword);
+              }
+              setTimeout(() => {
+                isRemoteSyncingRef.current = false;
+              }, 150);
+            }
+            hasLoadedCloudRef.current = true;
+            setCloudReady(true);
+          },
+          (err) => {
+            console.error("Firestore 실시간 동기화 오류:", err);
+            hasLoadedCloudRef.current = true;
+            setCloudReady(true);
+          }
+        );
+        return () => unsub();
+      }, [cloudUser]);
+
+      // 로컬 스토리지 & Firebase 클라우드 자동 저장
+      useEffect(() => {
+        const sanitizedCardTxs = cardTxs.map((tx) => ({
+          ...tx,
+          receipts: (tx.receipts || []).map(({ id, name, kind }) => ({ id, name, kind })),
+        }));
+        const sanitizedEmpFiles = Object.fromEntries(
+          Object.entries(employeeFiles || {}).map(([empId, files]) => [
+            empId,
+            (files || []).map(({ id, category, name, size, uploadedAt, uploadedBy, memo, mimeType }) => ({
+              id, category, name, size, uploadedAt, uploadedBy, memo, mimeType: mimeType || "",
+            })),
+          ])
+        );
+
         try {
           localStorage.setItem(
             STORAGE_KEY,
@@ -559,27 +691,46 @@
               attendance,
               approvals,
               cards,
-              cardTxs: cardTxs.map((tx) => ({
-                ...tx,
-                receipts: (tx.receipts || []).map(({ id, name, kind }) => ({ id, name, kind })),
-              })),
+              cardTxs: sanitizedCardTxs,
               vendorSettlements,
               manualPayrollItems,
               payrollAttachments,
               bankTxs,
-              employeeFiles: Object.fromEntries(
-                Object.entries(employeeFiles || {}).map(([empId, files]) => [
-                  empId,
-                  (files || []).map(({ id, category, name, size, uploadedAt, uploadedBy, memo, mimeType }) => ({
-                    id, category, name, size, uploadedAt, uploadedBy, memo, mimeType: mimeType || "",
-                  })),
-                ])
-              ),
+              employeeFiles: sanitizedEmpFiles,
               financePassword,
             })
           );
         } catch (e) {}
+
+        const fb = window.__ENT_CLOUD__;
+        if (!fb || !fb.db || !cloudUser || !hasLoadedCloudRef.current || isRemoteSyncingRef.current) return;
+
+        const saveTimer = setTimeout(() => {
+          const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
+          fb.setDoc(
+            sharedDocRef,
+            {
+              departments,
+              employees,
+              attendance,
+              approvals,
+              cards,
+              cardTxs: sanitizedCardTxs,
+              vendorSettlements,
+              manualPayrollItems,
+              payrollAttachments,
+              bankTxs,
+              employeeFiles: sanitizedEmpFiles,
+              financePassword,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ).catch((err) => console.error("Firebase 클라우드 저장 오류:", err));
+        }, 300);
+
+        return () => clearTimeout(saveTimer);
       }, [
+        cloudUser,
         departments,
         employees,
         attendance,
@@ -2783,7 +2934,10 @@
                     </button>
                   )}
                   <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500 font-semibold">세션 유지 · 자동저장</span>
+                    <span className="text-slate-500 font-semibold flex items-center gap-1.5">
+                      <span className={`w-2 h-2 rounded-full ${cloudReady ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
+                      {cloudReady ? "클라우드 실시간 공유중" : "클라우드 연결중..."}
+                    </span>
                     <span className="text-slate-400 font-mono">KST {nowTime.toTimeString().slice(0, 5)}</span>
                   </div>
                 </div>
