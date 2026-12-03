@@ -72,7 +72,7 @@
     ];
 
     const ROLES = ["대표", "담당", "내근", "현장", "협력사", "일용"];
-    const POSITIONS = ["대표이사", "담당", "차장", "과장", "대리", "사원"];
+    const POSITIONS = ["대표이사", "대표", "담당", "차장", "과장", "대리", "사원"];
     const INITIAL_DEPARTMENTS = ["경영지원담당", "인프라담당", "전략영업담당"];
 
     const BANK_LIST = [
@@ -183,7 +183,7 @@
 
     const loadSession = () => {
       try {
-        const raw = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+        const raw = sessionStorage.getItem(SESSION_KEY);
         return raw ? JSON.parse(raw) : null;
       } catch (e) {
         return null;
@@ -198,7 +198,6 @@
         } else {
           const str = JSON.stringify(data);
           sessionStorage.setItem(SESSION_KEY, str);
-          localStorage.setItem(SESSION_KEY, str);
         }
       } catch (e) {}
     };
@@ -525,7 +524,11 @@
       const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
 
       // 로그인 & 세션
-      const [isLoggedIn, setIsLoggedIn] = useState(() => Boolean(savedSession?.isLoggedIn));
+      const [isLoggedIn, setIsLoggedIn] = useState(() => {
+        if (!savedSession?.isLoggedIn || !savedSession?.loggedInUserId) return false;
+        const empList = Array.isArray(saved?.employees) && saved.employees.length > 0 ? saved.employees : INITIAL_EMPLOYEES;
+        return empList.some((e) => e.id === savedSession.loggedInUserId && e.status === "승인완료");
+      });
       const [loggedInUserId, setLoggedInUserId] = useState(() => savedSession?.loggedInUserId || "emp-admin");
       const [currentRole, setCurrentRole] = useState(() => savedSession?.currentRole || "대표");
       const [loginIdInput, setLoginIdInput] = useState("");
@@ -680,6 +683,15 @@
             })),
           ])
         );
+        const sanitizedPayrollAttachments = Object.fromEntries(
+          Object.entries(payrollAttachments || {}).map(([targetId, list]) => [
+            targetId,
+            (list || []).map(({ url, dataUrl, ...rest }) => ({
+              ...rest,
+              ...(dataUrl && dataUrl.length <= 200000 ? { dataUrl } : {}),
+            })),
+          ])
+        );
 
         try {
           localStorage.setItem(
@@ -693,7 +705,7 @@
               cardTxs: sanitizedCardTxs,
               vendorSettlements,
               manualPayrollItems,
-              payrollAttachments,
+              payrollAttachments: sanitizedPayrollAttachments,
               bankTxs,
               employeeFiles: sanitizedEmpFiles,
             })
@@ -716,7 +728,7 @@
               cardTxs: sanitizedCardTxs,
               vendorSettlements,
               manualPayrollItems,
-              payrollAttachments,
+              payrollAttachments: sanitizedPayrollAttachments,
               bankTxs,
               employeeFiles: sanitizedEmpFiles,
               updatedAt: new Date().toISOString(),
@@ -1387,30 +1399,15 @@
       const [selectedCardFilter, setSelectedCardFilter] = useState("ALL");
       const [cardSearch, setCardSearch] = useState("");
       const [cardUploadTargetId, setCardUploadTargetId] = useState("AUTO");
+      const [cardManualForm, setCardManualForm] = useState({
+        companyId: "ENT",
+        date: new Date().toISOString().slice(0, 10),
+        cardNo: "",
+        merchant: "",
+        category: "식대/접대비",
+        amount: "",
+      });
       const kbCardFileInputRef = useRef(null);
-
-      const visibleCards = useMemo(() => {
-        if (isCeo) return cards.filter((c) => isVisibleCompany(c.companyId));
-        return cards.filter((c) => c.holderId === currentUser.id);
-      }, [cards, isCeo, currentUser.id, visibleCompanies]);
-
-      const visibleCardTxs = useMemo(() => {
-        if (isCeo) return cardTxs.filter((t) => isVisibleCompany(t.companyId));
-        return cardTxs.filter((t) => t.holderId === currentUser.id);
-      }, [cardTxs, isCeo, currentUser.id, visibleCompanies]);
-
-      const filteredCardTxs = useMemo(() => {
-        const q = cardSearch.trim().toLowerCase();
-        return visibleCardTxs.filter((tx) => {
-          const matchCard = selectedCardFilter === "ALL" || tx.cardId === selectedCardFilter;
-          const matchQuery =
-            !q ||
-            (tx.merchant || "").toLowerCase().includes(q) ||
-            (tx.category || "").toLowerCase().includes(q) ||
-            (tx.holderName || "").toLowerCase().includes(q);
-          return matchCard && matchQuery;
-        });
-      }, [visibleCardTxs, selectedCardFilter, cardSearch]);
 
       const handleAttachCardFiles = (txId, fileList) => {
         if (!fileList || fileList.length === 0) return;
@@ -1418,11 +1415,54 @@
           id: `rc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: f.name,
           kind: "영수증",
+          url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "",
         }));
         setCardTxs((prev) =>
-          prev.map((tx) => (tx.id === txId ? { ...tx, receipts: [...tx.receipts, ...added] } : tx))
+          prev.map((tx) => (tx.id === txId ? { ...tx, receipts: [...(tx.receipts || []), ...added] } : tx))
         );
         showToast(`${added.length}개의 증빙 파일이 첨부되었습니다.`);
+      };
+
+      const handleAddManualCardTx = (e) => {
+        e.preventDefault();
+        const amt = Number(cardManualForm.amount) || 0;
+        if (!cardManualForm.merchant.trim() || amt <= 0) {
+          showToast("가맹점명과 승인금액을 입력해 주세요.", "error");
+          return;
+        }
+        const comp = isCeo ? cardManualForm.companyId : "ENT";
+        const cardNoLabel = normalizeCardNo(cardManualForm.cardNo) || "법인카드-직접입력";
+        let targetCard = cards.find((c) => c.cardNo === cardNoLabel && c.holderId === currentUser.id);
+        if (!targetCard) {
+          targetCard = {
+            id: `card-man-${Date.now()}`,
+            companyId: comp,
+            cardNo: cardNoLabel,
+            holderId: currentUser.id,
+            holderName: currentUser.name,
+            bank: "법인카드",
+          };
+          setCards((prev) => [targetCard, ...prev]);
+        }
+        setCardTxs((prev) => [
+          {
+            id: `ctx-man-${Date.now()}`,
+            cardId: targetCard.id,
+            cardNo: targetCard.cardNo,
+            companyId: comp,
+            holderId: currentUser.id,
+            holderName: currentUser.name,
+            date: cardManualForm.date || todayStr,
+            merchant: cardManualForm.merchant.trim(),
+            category: cardManualForm.category || classifyCardCategory(cardManualForm.merchant, ""),
+            amount: amt,
+            receipts: [],
+            approvalLinked: false,
+          },
+          ...prev,
+        ]);
+        setCardManualForm((prev) => ({ ...prev, merchant: "", amount: "" }));
+        showToast("법인카드 사용내역이 등록되었습니다.");
       };
 
       const handleCreateCardApproval = () => {
@@ -1841,6 +1881,7 @@
       const [payrollMonth, setPayrollMonth] = useState(() => currentMonthStr);
       const [payslipModalItem, setPayslipModalItem] = useState(null);
       const [manualModalOpen, setManualModalOpen] = useState(false);
+      const [editingManualId, setEditingManualId] = useState(null);
       const [manualForm, setManualForm] = useState({
         companyId: "ENT",
         month: currentMonthStr,
@@ -1854,10 +1895,67 @@
       });
       const [attachPayrollTarget, setAttachPayrollTarget] = useState(null);
       const [payrollAttachForm, setPayrollAttachForm] = useState({
-        category: "정산내역서",
+        category: "급여명세서",
         title: "",
         memo: "",
+        fileName: "",
+        fileSize: "",
+        mimeType: "",
+        dataUrl: "",
+        url: "",
       });
+      const payrollAttachFileRef = useRef(null);
+
+      const handlePayrollAttachFileSelect = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const sizeLabel = `${Math.max(1, Math.round(file.size / 1024))} KB`;
+        const objectUrl = URL.createObjectURL(file);
+        const baseUpdate = {
+          title: payrollAttachForm.title.trim() || file.name,
+          fileName: file.name,
+          fileSize: sizeLabel,
+          mimeType: file.type || "",
+          url: objectUrl,
+          dataUrl: "",
+        };
+        if (file.size <= 350 * 1024) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            setPayrollAttachForm((prev) => ({
+              ...prev,
+              ...baseUpdate,
+              dataUrl: typeof reader.result === "string" ? reader.result : "",
+            }));
+          };
+          reader.readAsDataURL(file);
+        } else {
+          setPayrollAttachForm((prev) => ({ ...prev, ...baseUpdate }));
+        }
+        e.target.value = "";
+      };
+
+      const handleDownloadPayrollAttachment = (targetItem, att) => {
+        const href = att.dataUrl || att.url;
+        if (href) {
+          const a = document.createElement("a");
+          a.href = href;
+          a.download = att.fileName || att.title || "정산첨부서류";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          showToast(`'${att.fileName || att.title}' 다운로드를 시작합니다.`);
+          return;
+        }
+        const content = `[ENT 그룹웨어 급여·정산 서류 확인본]\n대상: ${targetItem.name}\n분류: ${att.category}\n서류명: ${att.title}\n파일명: ${att.fileName || "-"}\n등록일: ${att.date}\n비고: ${att.memo || "-"}`;
+        const blob = new Blob(["\uFEFF" + content], { type: "text/plain;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${att.title}.txt`;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
 
       const handleSaveManualPayroll = (e) => {
         e.preventDefault();
@@ -1872,30 +1970,38 @@
             : manualForm.payType === "사업소득"
             ? Math.round(supply * 0.033)
             : Math.round(supply * 0.009);
-        setManualPayrollItems((prev) => [
-          {
-            id: `mp-${Date.now()}`,
-            companyId: isCeo ? manualForm.companyId : "ENT",
-            month: manualForm.month || payrollMonth,
-            name: manualForm.name.trim(),
-            rrn: manualForm.rrn.trim() || "-",
-            payType: manualForm.payType,
-            memo: manualForm.memo.trim() || `${manualForm.payType} 수기 정산`,
-            supplyAmount: supply,
-            vatOrTax,
-            bank: manualForm.bank,
-            account: manualForm.account.trim() || "-",
-            isManual: true,
-          },
-          ...prev,
-        ]);
+        const payload = {
+          id: editingManualId || `mp-${Date.now()}`,
+          companyId: isCeo ? manualForm.companyId : "ENT",
+          month: manualForm.month || payrollMonth,
+          name: manualForm.name.trim(),
+          rrn: manualForm.rrn.trim() || "-",
+          payType: manualForm.payType,
+          memo: manualForm.memo.trim() || `${manualForm.payType} 수기 정산`,
+          supplyAmount: supply,
+          vatOrTax,
+          bank: manualForm.bank,
+          account: manualForm.account.trim() || "-",
+          isManual: true,
+        };
+        if (editingManualId) {
+          setManualPayrollItems((prev) => prev.map((m) => (m.id === editingManualId ? payload : m)));
+          showToast("월별 수기 정산 내역이 수정되었습니다.");
+        } else {
+          setManualPayrollItems((prev) => [payload, ...prev]);
+          showToast("근로소득 외 월별 수기 정산이 등록되었습니다.");
+        }
+        setEditingManualId(null);
         setManualModalOpen(false);
-        showToast("근로소득 외 월별 수기 정산이 등록되었습니다.");
       };
 
       const handleSavePayrollAttachment = (e) => {
         e.preventDefault();
-        if (!attachPayrollTarget || !payrollAttachForm.title.trim()) return;
+        const docTitle = payrollAttachForm.title.trim() || payrollAttachForm.fileName.trim();
+        if (!attachPayrollTarget || !docTitle) {
+          showToast("서류 제목을 입력하거나 첨부파일을 선택해 주세요.", "error");
+          return;
+        }
         const targetId = attachPayrollTarget.id;
         setPayrollAttachments((prev) => ({
           ...prev,
@@ -1903,15 +2009,29 @@
             {
               id: `pa-${Date.now()}`,
               category: payrollAttachForm.category,
-              title: payrollAttachForm.title.trim(),
+              title: docTitle,
               memo: payrollAttachForm.memo.trim(),
+              fileName: payrollAttachForm.fileName,
+              fileSize: payrollAttachForm.fileSize,
+              mimeType: payrollAttachForm.mimeType,
+              dataUrl: payrollAttachForm.dataUrl,
+              url: payrollAttachForm.url,
               date: todayStr,
             },
             ...(prev[targetId] || []),
           ],
         }));
-        setPayrollAttachForm({ category: "정산내역서", title: "", memo: "" });
-        showToast("정산 서류가 첨부되었습니다.");
+        setPayrollAttachForm({
+          category: "급여명세서",
+          title: "",
+          memo: "",
+          fileName: "",
+          fileSize: "",
+          mimeType: "",
+          dataUrl: "",
+          url: "",
+        });
+        showToast("정산 서류 및 첨부파일이 등록되었습니다.");
       };
 
       const allPayrollItems = useMemo(() => {
@@ -1976,7 +2096,30 @@
         return allPayrollItems.filter((i) => i.id === currentUser.id);
       }, [allPayrollItems, isCeo, currentUser.id, visibleCompanies]);
 
-      // 통장 · 손익계산
+      const visibleCards = useMemo(() => {
+        if (isCeo) return cards.filter((c) => isVisibleCompany(c.companyId));
+        return cards.filter((c) => c.holderId === currentUser.id);
+      }, [cards, isCeo, currentUser.id, visibleCompanies]);
+
+      const visibleCardTxs = useMemo(() => {
+        if (isCeo) return cardTxs.filter((t) => isVisibleCompany(t.companyId));
+        return cardTxs.filter((t) => t.holderId === currentUser.id);
+      }, [cardTxs, isCeo, currentUser.id, visibleCompanies]);
+
+      const filteredCardTxs = useMemo(() => {
+        const q = cardSearch.trim().toLowerCase();
+        return visibleCardTxs.filter((tx) => {
+          const matchCard = selectedCardFilter === "ALL" || tx.cardId === selectedCardFilter;
+          const matchQuery =
+            !q ||
+            (tx.merchant || "").toLowerCase().includes(q) ||
+            (tx.category || "").toLowerCase().includes(q) ||
+            (tx.holderName || "").toLowerCase().includes(q) ||
+            (tx.cardNo || "").toLowerCase().includes(q);
+          return matchCard && matchQuery;
+        });
+      }, [visibleCardTxs, selectedCardFilter, cardSearch]);
+
       const [bankUploadCompany, setBankUploadCompany] = useState("ENT");
       const [bankSearch, setBankSearch] = useState("");
       const [bankManualForm, setBankManualForm] = useState({
@@ -1989,16 +2132,37 @@
       });
       const bankFileInputRef = useRef(null);
 
+      const parseCsvRow = (line) => {
+        const result = [];
+        let cur = "";
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i += 1) {
+          const ch = line[i];
+          if (ch === '"') {
+            inQuotes = !inQuotes;
+          } else if (ch === "," && !inQuotes) {
+            result.push(cur.trim());
+            cur = "";
+          } else {
+            cur += ch;
+          }
+        }
+        result.push(cur.trim());
+        return result;
+      };
+
       const handleBankFileUpload = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
           const targetComp = isCeo ? bankUploadCompany : "ENT";
-          const text = await file.text();
+          const buf = await file.arrayBuffer();
+          let text = new TextDecoder("utf-8").decode(buf);
+          if (text.includes("")) text = new TextDecoder("euc-kr").decode(buf);
           const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           const parsed = [];
           for (let i = 1; i < lines.length; i += 1) {
-            const cols = lines[i].split(",").map((c) => c.replace(/^"|"$/g, "").trim());
+            const cols = parseCsvRow(lines[i]);
             if (cols.length < 4) continue;
             const date = normalizeCardDate(cols[0]);
             const inAmt = Number(String(cols[1] || "0").replace(/[^0-9.-]/g, "")) || 0;
@@ -2024,6 +2188,8 @@
           if (parsed.length > 0) {
             setBankTxs((prev) => [...parsed, ...prev]);
             showToast(`${parsed.length}건의 통장 입출금 내역이 반영되었습니다.`);
+          } else {
+            showToast("인식된 통장 거래 내역이 없습니다. CSV 양식을 확인해 주세요.", "error");
           }
         } catch {
           showToast("통장 파일 처리 중 오류가 발생했습니다.", "error");
@@ -2132,7 +2298,7 @@
           loginId: signupForm.loginId.trim(),
           password: signupForm.password.trim() || "1234",
           phone: signupForm.phone.trim() || "-",
-          role: signupForm.role === "대표" ? "현장" : signupForm.role,
+          role: signupForm.role === "대표" && signupForm.companyId !== "SP" ? "현장" : signupForm.role,
           department: signupForm.department || "경영지원담당",
           position: signupForm.position || "사원",
           companyId: signupForm.companyId,
@@ -2240,7 +2406,12 @@
       );
 
       const menuGroups = useMemo(() => {
-        if (isDayWorker) return [{ key: "finance", title: "일용 정산" }];
+        if (isDayWorker) {
+          return [
+            { key: "finance", title: "일용 정산" },
+            { key: "sys", title: "계정" },
+          ];
+        }
         return [
           { key: "work", title: "업무 · 근태" },
           { key: "finance", title: "정산 · 재무" },
@@ -2250,7 +2421,10 @@
 
       const menuItems = useMemo(() => {
         if (isDayWorker) {
-          return [{ id: "payroll", label: "일용정산관리", group: "finance", locked: true }];
+          return [
+            { id: "payroll", label: "일용정산관리", group: "finance", locked: true },
+            { id: "admin", label: "내 계정 설정", group: "sys", locked: false },
+          ];
         }
         const list = [
           { id: "dashboard", label: "대시보드", group: "work", locked: false },
@@ -2410,7 +2584,15 @@
                       <label className="block font-bold text-slate-600 mb-1">소속 사업자</label>
                       <select
                         value={signupForm.companyId}
-                        onChange={(e) => setSignupForm({ ...signupForm, companyId: e.target.value })}
+                        onChange={(e) => {
+                          const nextComp = e.target.value;
+                          setSignupForm({
+                            ...signupForm,
+                            companyId: nextComp,
+                            role: nextComp !== "SP" && signupForm.role === "대표" ? "현장" : signupForm.role,
+                            position: nextComp !== "SP" && signupForm.position === "대표" ? "사원" : signupForm.position,
+                          });
+                        }}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
                       >
                         <option value="ENT">㈜이앤티</option>
@@ -2424,6 +2606,7 @@
                         onChange={(e) => setSignupForm({ ...signupForm, role: e.target.value })}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
                       >
+                        {signupForm.companyId === "SP" && <option value="대표">대표자</option>}
                         <option value="담당">담당</option>
                         <option value="내근">내근</option>
                         <option value="현장">현장</option>
@@ -2450,7 +2633,7 @@
                         onChange={(e) => setSignupForm({ ...signupForm, position: e.target.value })}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
                       >
-                        {POSITIONS.filter((p) => p !== "대표이사").map((p) => (
+                        {POSITIONS.filter((p) => p !== "대표이사" && (signupForm.companyId === "SP" || p !== "대표")).map((p) => (
                           <option key={p} value={p}>{p}</option>
                         ))}
                       </select>
@@ -3898,108 +4081,223 @@
                       </button>
                     </div>
 
-                    <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm overflow-x-auto">
-                      <table className="w-full text-xs">
-                        <thead>
-                          <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold">
-                            <th className="py-2.5 px-3 text-center">선택</th>
-                            <th className="py-2.5 px-3 text-left">승인일자</th>
-                            <th className="py-2.5 px-3 text-left">카드 / 소지자</th>
-                            <th className="py-2.5 px-3 text-left">가맹점</th>
-                            <th className="py-2.5 px-3 text-center">계정과목</th>
-                            <th className="py-2.5 px-3 text-right">승인금액</th>
-                            <th className="py-2.5 px-3 text-center">증빙 · 상태</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {filteredCardTxs.length === 0 ? (
-                            <tr>
-                              <td colSpan={7} className="py-8 text-center text-slate-400">
-                                등록된 법인카드 사용내역이 없습니다.
-                              </td>
+                    <form
+                      onSubmit={handleAddManualCardTx}
+                      className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs"
+                    >
+                      <select
+                        disabled={!isCeo}
+                        value={isCeo ? cardManualForm.companyId : "ENT"}
+                        onChange={(e) => setCardManualForm({ ...cardManualForm, companyId: e.target.value })}
+                        className="px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                      >
+                        <option value="ENT">㈜이앤티</option>
+                        <option value="SP">에스피정보통신</option>
+                      </select>
+                      <input
+                        type="date"
+                        value={cardManualForm.date}
+                        onChange={(e) => setCardManualForm({ ...cardManualForm, date: e.target.value })}
+                        className="px-3 py-2 rounded-xl border border-slate-200"
+                      />
+                      <input
+                        type="text"
+                        value={cardManualForm.cardNo}
+                        onChange={(e) => setCardManualForm({ ...cardManualForm, cardNo: e.target.value })}
+                        placeholder="카드번호 끝4자리 (선택)"
+                        className="px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={cardManualForm.merchant}
+                        onChange={(e) => setCardManualForm({ ...cardManualForm, merchant: e.target.value })}
+                        placeholder="가맹점명 *"
+                        className="px-3 py-2 rounded-xl border border-slate-200"
+                      />
+                      <select
+                        value={cardManualForm.category}
+                        onChange={(e) => setCardManualForm({ ...cardManualForm, category: e.target.value })}
+                        className="px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                      >
+                        <option value="식대/접대비">식대/접대비</option>
+                        <option value="유류비">유류비</option>
+                        <option value="소모품/자재">소모품/자재</option>
+                        <option value="여비교통비">여비교통비</option>
+                        <option value="사무용품">사무용품</option>
+                        <option value="일반경비">일반경비</option>
+                      </select>
+                      <div className="flex gap-1.5 col-span-2 sm:col-span-1">
+                        <input
+                          type="number"
+                          value={cardManualForm.amount}
+                          onChange={(e) => setCardManualForm({ ...cardManualForm, amount: e.target.value })}
+                          placeholder="금액 *"
+                          className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                        />
+                        <button type="submit" className="px-3 py-2 rounded-xl bg-slate-900 text-white font-extrabold shrink-0">
+                          추가
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCardFilter("ALL")}
+                        className={`p-4 rounded-2xl border text-left transition ${
+                          selectedCardFilter === "ALL"
+                            ? "bg-slate-900 text-white border-slate-900"
+                            : "bg-white border-slate-200/80"
+                        }`}
+                      >
+                        <div className="font-bold opacity-80">전체 보유 카드 ({visibleCards.length}장)</div>
+                        <div className="text-lg font-black mt-1 font-mono">
+                          {fmtKRW(visibleCardTxs.reduce((s, t) => s + t.amount, 0))}
+                        </div>
+                      </button>
+                      {visibleCards.map((c) => {
+                        const active = selectedCardFilter === c.id;
+                        const cardSum = visibleCardTxs
+                          .filter((t) => t.cardId === c.id)
+                          .reduce((s, t) => s + t.amount, 0);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setSelectedCardFilter(active ? "ALL" : c.id)}
+                            className={`p-4 rounded-2xl border text-left transition ${
+                              active
+                                ? "bg-sky-600 text-white border-sky-600"
+                                : "bg-white border-slate-200/80"
+                            }`}
+                          >
+                            <div className="font-bold">{c.bank} · {c.holderName}</div>
+                            <div className="text-[11px] font-mono opacity-75">{c.cardNo}</div>
+                            <div className="text-base font-black mt-1 font-mono">{fmtKRW(cardSum)}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-slate-600">
+                          필터 합계: <strong className="text-sky-700 font-mono">{fmtKRW(filteredCardTxs.reduce((s, t) => s + t.amount, 0))}</strong>
+                        </span>
+                        <input
+                          type="text"
+                          value={cardSearch}
+                          onChange={(e) => setCardSearch(e.target.value)}
+                          placeholder="가맹점 · 계정 · 소지자 검색"
+                          className="px-3 py-1.5 rounded-xl border border-slate-200"
+                        />
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold">
+                              <th className="py-2.5 px-3 text-center">선택</th>
+                              <th className="py-2.5 px-3 text-left">승인일자</th>
+                              <th className="py-2.5 px-3 text-left">카드 / 소지자</th>
+                              <th className="py-2.5 px-3 text-left">가맹점</th>
+                              <th className="py-2.5 px-3 text-center">계정과목</th>
+                              <th className="py-2.5 px-3 text-right">승인금액</th>
+                              <th className="py-2.5 px-3 text-center">영수증 · 상태</th>
                             </tr>
-                          ) : (
-                            filteredCardTxs.map((tx) => (
-                              <tr key={tx.id} className="hover:bg-slate-50/70">
-                                <td className="py-2.5 px-3 text-center">
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedTxIds.includes(tx.id)}
-                                    onChange={(e) =>
-                                      setSelectedTxIds((prev) =>
-                                        e.target.checked ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
-                                      )
-                                    }
-                                  />
-                                </td>
-                                <td className="py-2.5 px-3 font-mono">{tx.date}</td>
-                                <td className="py-2.5 px-3 font-bold">{tx.holderName} ({tx.cardNo})</td>
-                                <td className="py-2.5 px-3 font-bold">{tx.merchant}</td>
-                                <td className="py-2.5 px-3 text-center">{tx.category}</td>
-                                <td className="py-2.5 px-3 text-right font-mono font-black">{fmtKRW(tx.amount)}</td>
-                                <td className="py-2.5 px-3 text-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => setAttachModalTxId(tx.id)}
-                                    className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 font-bold"
-                                  >
-                                    증빙({tx.receipts.length})
-                                  </button>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredCardTxs.length === 0 ? (
+                              <tr>
+                                <td colSpan={7} className="py-8 text-center text-slate-400">
+                                  등록된 법인카드 사용내역이 없습니다.
                                 </td>
                               </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
+                            ) : (
+                              filteredCardTxs.map((tx) => (
+                                <tr key={tx.id} className="hover:bg-slate-50/70">
+                                  <td className="py-2.5 px-3 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedTxIds.includes(tx.id)}
+                                      onChange={(e) =>
+                                        setSelectedTxIds((prev) =>
+                                          e.target.checked ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
+                                        )
+                                      }
+                                    />
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono">{tx.date}</td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="font-extrabold">{tx.holderName}</div>
+                                    <div className="text-[11px] font-mono text-slate-400">{tx.cardNo}</div>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-bold">{tx.merchant}</td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <span className="px-2 py-0.5 rounded bg-slate-100 font-bold">{tx.category}</span>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-black">{fmtKRW(tx.amount)}</td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => setAttachModalTxId(tx.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 font-bold"
+                                    >
+                                      증빙({tx.receipts.length})
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   </div>
                 )}
 
                 {/* ============================================================ */}
-                {/* TAB 4-2: 조직도 (등록된 임직원 · 부서 · 직급 자동 구성) */}
+                {/* TAB 4-2: 조직도 (임직원 데이터 기반 자동 트리 구성) */}
                 {/* ============================================================ */}
                 {!isDayWorker && activeTab === "org_chart" && (() => {
-                  const posOrder = { 대표이사: 1, 담당: 2, 차장: 3, 과장: 4, 대리: 5, 사원: 6 };
-                  const sortByRank = (a, b) =>
-                    (posOrder[a.position] || 99) - (posOrder[b.position] || 99) || a.name.localeCompare(b.name);
-
-                  const activeMembers = employees.filter(
-                    (e) => e.status === "승인완료" && isVisibleCompany(e.companyId)
-                  );
-                  const ceoMembers = activeMembers.filter((e) => e.role === "대표").sort(sortByRank);
-                  const deptMembersAll = activeMembers.filter((e) => e.role !== "대표");
-
-                  const orgDepts = Array.from(
-                    new Set([...departments, ...deptMembersAll.map((m) => m.department || "경영지원담당")])
+                  const posRank = { 대표이사: 1, 대표: 2, 담당: 3, 차장: 4, 과장: 5, 대리: 6, 사원: 7 };
+                  const sortByPos = (a, b) => (posRank[a.position] || 99) - (posRank[b.position] || 99);
+                  const activeEmps = employees.filter((e) => e.status === "승인완료" && e.companyId !== "SP");
+                  const ceoMembers = activeEmps.filter((e) => e.role === "대표" || e.position === "대표이사").sort(sortByPos);
+                  const staffMembers = activeEmps.filter((e) => e.role !== "대표" && e.position !== "대표이사");
+                  const allDepts = Array.from(
+                    new Set([...departments, ...staffMembers.map((e) => e.department || "경영지원담당")])
                   );
 
                   return (
                     <div className="space-y-6">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70">
                         <div>
-                          <h1 className="text-xl font-black text-slate-900 tracking-tight">사내 조직도</h1>
+                          <h1 className="text-xl font-black text-slate-900 tracking-tight">
+                            사내 조직도 (㈜이앤티 부서 · 직급별 구성)
+                          </h1>
                           <p className="text-xs text-slate-500">
-                            등록된 임직원({activeMembers.length}명)의 소속 사업자·부서·직급 정보를 기준으로 자동 구성된 조직도입니다.
+                            ㈜이앤티 소속 임직원의 부서와 직급 서열 기준으로 자동 구성되는 실시간 조직도입니다.
                           </p>
                         </div>
-                        <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-extrabold self-start">
-                          총 {orgDepts.length}개 부서 · {activeMembers.length}명 재직중
-                        </span>
+                        <div className="flex items-center gap-2 text-xs font-extrabold text-slate-600 bg-white px-3.5 py-2 rounded-xl border border-slate-200">
+                          <span>총 재직 인원: <strong className="text-blue-700">{activeEmps.length}명</strong></span>
+                          <span>·</span>
+                          <span>부서: <strong className="text-indigo-700">{allDepts.length}개</strong></span>
+                        </div>
                       </div>
 
-                      {/* 최상단 대표이사 노드 */}
                       <div className="flex flex-col items-center">
-                        <div className="w-full max-w-md space-y-2.5">
+                        <div className="w-full max-w-md space-y-3">
                           {ceoMembers.map((ceo) => (
                             <div
                               key={ceo.id}
-                              className="bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 text-white rounded-3xl p-5 shadow-lg border border-slate-700 flex items-center gap-4"
+                              className="bg-gradient-to-r from-slate-900 to-indigo-950 text-white rounded-3xl p-5 shadow-lg border border-slate-800 flex items-center gap-4"
                             >
                               {ceo.avatarData ? (
                                 <img
                                   src={ceo.avatarData}
                                   alt={ceo.name}
-                                  className="w-14 h-14 rounded-2xl object-cover border-2 border-blue-400 shrink-0"
+                                  className="w-14 h-14 rounded-2xl object-cover border-2 border-white/25 shrink-0"
                                 />
                               ) : (
                                 <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white font-black text-lg flex items-center justify-center shrink-0">
@@ -4007,99 +4305,82 @@
                                 </div>
                               )}
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 flex-wrap">
+                                <div className="flex items-center gap-2">
                                   <span className="px-2 py-0.5 rounded-md bg-blue-500/30 border border-blue-400/40 text-blue-200 text-[10px] font-extrabold">
-                                    {ceo.companyId === "SP" ? "에스피정보통신" : "㈜이앤티"}
+                                    {ceo.position || "대표이사"}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 text-[10px] font-extrabold">
-                                    최고경영자
-                                  </span>
+                                  <span className="text-[11px] text-slate-300">㈜이앤티</span>
                                 </div>
-                                <div className="text-base font-black mt-1">
-                                  {ceo.name} <span className="text-blue-300 font-bold">{ceo.position || "대표이사"}</span>
-                                </div>
-                                <div className="text-[11px] text-slate-300 mt-0.5">
-                                  {ceo.department || "경영지원담당"} {ceo.phone && ceo.phone !== "-" ? `· ${ceo.phone}` : ""}
-                                </div>
+                                <div className="text-lg font-black mt-1 truncate">{ceo.name}</div>
+                                <div className="text-[11px] text-slate-300 mt-0.5">{ceo.phone || "총괄 경영"}</div>
                               </div>
                             </div>
                           ))}
                         </div>
-
-                        {/* 조직 트리 연결선 */}
-                        <div className="w-0.5 h-7 bg-slate-300 hidden md:block" />
-                        <div className="w-3/4 h-0.5 bg-slate-300 hidden md:block" />
+                        <div className="w-0.5 h-8 bg-slate-300" />
                       </div>
 
-                      {/* 부서별 조직 카드 그리드 */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                        {orgDepts.map((deptName) => {
-                          const members = deptMembersAll
-                            .filter((m) => (m.department || "경영지원담당") === deptName)
-                            .sort(sortByRank);
-
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 text-xs">
+                        {allDepts.map((dept) => {
+                          const deptEmps = staffMembers
+                            .filter((e) => (e.department || "경영지원담당") === dept)
+                            .sort(sortByPos);
                           return (
                             <div
-                              key={deptName}
+                              key={dept}
                               className="bg-white rounded-3xl border border-slate-200/90 shadow-sm overflow-hidden flex flex-col"
                             >
                               <div className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white px-5 py-3.5 flex items-center justify-between">
-                                <div>
-                                  <div className="text-[10px] font-bold text-blue-100 uppercase tracking-wider">DEPARTMENT</div>
-                                  <h2 className="text-sm font-black">{deptName}</h2>
-                                </div>
-                                <span className="px-2.5 py-1 rounded-full bg-white/20 text-white text-xs font-extrabold">
-                                  {members.length}명
+                                <div className="font-black text-sm">{dept}</div>
+                                <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-extrabold">
+                                  {deptEmps.length}명
                                 </span>
                               </div>
-
                               <div className="p-4 space-y-2.5 flex-1">
-                                {members.length === 0 ? (
-                                  <div className="py-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-2xl">
-                                    배치된 구성원이 없습니다.
-                                  </div>
+                                {deptEmps.length === 0 ? (
+                                  <div className="py-8 text-center text-slate-400">배치된 인원이 없습니다.</div>
                                 ) : (
-                                  members.map((m) => {
-                                    const isWorkingToday = attendance.some(
-                                      (a) => a.empId === m.id && a.date === todayStr
-                                    );
+                                  deptEmps.map((emp) => {
+                                    const todayWorked = attendance.some((a) => a.empId === emp.id && a.date === todayStr);
                                     return (
                                       <div
-                                        key={m.id}
-                                        className="p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80 flex items-center gap-3 hover:border-blue-300 transition"
+                                        key={emp.id}
+                                        className="p-3 rounded-2xl bg-slate-50/80 border border-slate-200/70 flex items-center justify-between gap-3"
                                       >
-                                        {m.avatarData ? (
-                                          <img
-                                            src={m.avatarData}
-                                            alt={m.name}
-                                            className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
-                                          />
-                                        ) : (
-                                          <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-slate-800 font-black text-xs flex items-center justify-center shrink-0">
-                                            {m.name.slice(0, 1)}
-                                          </div>
-                                        )}
-                                        <div className="min-w-0 flex-1">
-                                          <div className="flex items-center gap-1.5 flex-wrap">
-                                            <span className="font-black text-xs text-slate-900">{m.name}</span>
-                                            <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-[10px] font-extrabold">
-                                              {m.position || m.role}
-                                            </span>
-                                            <CompanyBadge companyId={m.companyId} />
-                                          </div>
-                                          <div className="text-[11px] text-slate-500 mt-0.5 flex items-center justify-between gap-2">
-                                            <span>{m.role} · {m.phone && m.phone !== "-" ? m.phone : "연락처 미등록"}</span>
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
-                                                isWorkingToday
-                                                  ? "bg-emerald-100 text-emerald-700"
-                                                  : "bg-slate-200/70 text-slate-500"
-                                              }`}
-                                            >
-                                              {isWorkingToday ? "출근중" : "대기"}
-                                            </span>
+                                        <div className="flex items-center gap-3 min-w-0">
+                                          {emp.avatarData ? (
+                                            <img
+                                              src={emp.avatarData}
+                                              alt={emp.name}
+                                              className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                                            />
+                                          ) : (
+                                            <div className="w-10 h-10 rounded-xl bg-slate-800 text-white font-black text-xs flex items-center justify-center shrink-0">
+                                              {emp.name.slice(0, 1)}
+                                            </div>
+                                          )}
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-black text-slate-900 text-sm truncate">{emp.name}</span>
+                                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-extrabold">
+                                                {emp.position || emp.role}
+                                              </span>
+                                            </div>
+                                            <div className="text-[11px] text-slate-500 mt-0.5">
+                                              ㈜이앤티 · {emp.role}
+                                              {emp.phone && emp.phone !== "-" ? ` · ${emp.phone}` : ""}
+                                            </div>
                                           </div>
                                         </div>
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                                            todayWorked
+                                              ? "bg-emerald-100 text-emerald-700"
+                                              : "bg-slate-200/80 text-slate-500"
+                                          }`}
+                                        >
+                                          {todayWorked ? "출근중" : "재직"}
+                                        </span>
                                       </div>
                                     );
                                   })
@@ -4114,7 +4395,7 @@
                 })()}
 
                 {/* ============================================================ */}
-                {/* TAB 5: 직원관리 · 퇴직금 자동정산 · 급여/수당 · 인사서류 (대표자 전용) */}
+                {/* TAB 5: 직원관리 · 퇴직금 자동정산 · 급여/4대보험 · 인사 서류 (대표자 전용) */}
                 {/* ============================================================ */}
                 {!isDayWorker && isCeo && activeTab === "employees" && (() => {
                   const baseEmployees = employees.filter((e) => isVisibleCompany(e.companyId));
@@ -4122,12 +4403,14 @@
                     const matchRole = empRoleFilter === "ALL" || e.role === empRoleFilter;
                     const matchDept = empDeptFilter === "ALL" || (e.department || "경영지원담당") === empDeptFilter;
                     const q = empSearch.trim().toLowerCase();
-                    const matchSearch =
-                      !q ||
-                      e.name.toLowerCase().includes(q) ||
-                      (e.department || "").toLowerCase().includes(q) ||
-                      (e.position || "").toLowerCase().includes(q);
-                    return matchRole && matchDept && matchSearch;
+                    return (
+                      matchRole &&
+                      matchDept &&
+                      (!q ||
+                        e.name.toLowerCase().includes(q) ||
+                        (e.department || "").toLowerCase().includes(q) ||
+                        (e.position || "").toLowerCase().includes(q))
+                    );
                   });
 
                   const activeEmp =
@@ -4142,107 +4425,118 @@
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70">
                         <div>
                           <h1 className="text-xl font-black text-slate-900 tracking-tight">
-                            직원관리 · 퇴직금 자동정산 · 급여/수당 · 인사서류 (대표자 전용)
+                            직원관리 · 급여내역 · 퇴직금 자동정산 · 인사 서류 (대표 전용)
                           </h1>
                           <p className="text-xs text-slate-500">
-                            근속연수 기준 퇴직금 자동정산, 기본급·수당·연장근로수당·4대보험 입력 및 인사서류 관리
+                            직원별 급여·수당·4대보험 입력 및 근속연수·평균임금 기준 퇴직금 자동정산 내역을 조회합니다.
                           </p>
                         </div>
                       </div>
 
+                      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex flex-wrap gap-2">
+                          <select
+                            value={empDeptFilter}
+                            onChange={(e) => setEmpDeptFilter(e.target.value)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-200 font-bold"
+                          >
+                            <option value="ALL">전체 부서</option>
+                            {departments.map((d) => (
+                              <option key={d} value={d}>{d}</option>
+                            ))}
+                          </select>
+                          <select
+                            value={empRoleFilter}
+                            onChange={(e) => setEmpRoleFilter(e.target.value)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-200 font-bold"
+                          >
+                            <option value="ALL">전체 직군</option>
+                            {ROLES.map((r) => (
+                              <option key={r} value={r}>{r}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <input
+                          type="text"
+                          value={empSearch}
+                          onChange={(e) => setEmpSearch(e.target.value)}
+                          placeholder="성명 · 직급 · 부서 검색"
+                          className="px-3 py-1.5 rounded-xl border border-slate-200"
+                        />
+                      </div>
+
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                        {/* 좌측 직원 목록 */}
-                        <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-2 max-h-[720px] overflow-y-auto">
-                          <div className="flex gap-1.5 pb-2">
-                            <select
-                              value={empDeptFilter}
-                              onChange={(e) => setEmpDeptFilter(e.target.value)}
-                              className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold"
-                            >
-                              <option value="ALL">전체 부서</option>
-                              {departments.map((d) => (
-                                <option key={d} value={d}>{d}</option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              value={empSearch}
-                              onChange={(e) => setEmpSearch(e.target.value)}
-                              placeholder="성명/직급 검색"
-                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs"
-                            />
-                          </div>
+                        <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-2 max-h-[680px] overflow-y-auto">
                           {filteredEmployees.map((emp) => {
                             const selected = activeEmp?.id === emp.id;
-                            const sev = calculateSeveranceInfo(emp, attendance, payrollMonth);
                             return (
                               <button
                                 key={emp.id}
                                 type="button"
                                 onClick={() => setSelectedHrEmpId(emp.id)}
                                 className={`w-full p-3.5 rounded-2xl border text-left transition ${
-                                  selected ? "bg-blue-50/80 border-blue-400 shadow-sm" : "bg-white border-slate-200/80"
+                                  selected ? "bg-blue-50/80 border-blue-400" : "bg-white border-slate-200/80"
                                 }`}
                               >
                                 <div className="flex items-center justify-between">
                                   <span className="font-black text-sm text-slate-900">
                                     {emp.name} {emp.position || ""}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">{emp.role}</span>
+                                  <span className="text-[11px] font-bold text-indigo-600">{emp.department || "경영지원담당"}</span>
                                 </div>
                                 <div className="text-[11px] text-slate-500 mt-1">
-                                  {emp.companyId === "SP" ? "에스피정보통신" : "㈜이앤티"} · {emp.department || "경영지원담당"} · 입사 {emp.joinDate}
+                                  {emp.companyId === "SP" ? "에스피정보통신" : "㈜이앤티"} · 입사 {emp.joinDate} · {emp.payType}
                                 </div>
-                                {sev && (
-                                  <div className="text-[11px] font-bold text-indigo-700 mt-1">
-                                    근속 {sev.years}년 {sev.remDays}일 · 예상퇴직금 {fmtKRW(sev.estimatedSeverance)}
-                                  </div>
-                                )}
                               </button>
                             );
                           })}
                         </div>
 
-                        {/* 우측 직원 상세 */}
                         {activeEmp && (
                           <div className="lg:col-span-8 space-y-5">
-                            {/* 대표자 전용 퇴직금 자동정산 카드 */}
                             {severanceInfo && (
-                              <div className="bg-gradient-to-br from-slate-900 to-indigo-950 text-white rounded-2xl p-5 shadow-md space-y-3 text-xs">
-                                <div className="flex items-center justify-between">
+                              <div className="bg-gradient-to-r from-indigo-950 to-slate-900 text-white rounded-2xl p-5 shadow-sm space-y-3 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div>
                                     <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-extrabold text-[10px]">
-                                      대표자 전용 · 퇴직금 자동정산
+                                      대표자 전용 퇴직금 자동정산
                                     </span>
                                     <h3 className="text-base font-black mt-1">
-                                      [{activeEmp.name} {activeEmp.position || ""}] 퇴직급여 충당 및 예상 정산액
+                                      [{activeEmp.name} {activeEmp.position || ""}] 퇴직금 산정 현황
                                     </h3>
                                   </div>
-                                  <div className="text-right">
-                                    <div className="text-[11px] text-slate-300">입사일자</div>
-                                    <div className="font-mono font-bold">{activeEmp.joinDate}</div>
-                                  </div>
+                                  <span
+                                    className={`px-3 py-1 rounded-full font-extrabold ${
+                                      severanceInfo.isEligible
+                                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
+                                        : "bg-slate-700 text-slate-300"
+                                    }`}
+                                  >
+                                    {severanceInfo.isEligible ? "퇴직금 지급 대상 (1년 이상)" : "1년 미만 근속 (미대상)"}
+                                  </span>
                                 </div>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
                                   <div className="p-3 rounded-xl bg-white/10">
-                                    <div className="text-slate-300">총 근속기간</div>
-                                    <div className="font-black text-sm mt-0.5">
+                                    <div className="text-slate-300">입사일 / 근속기간</div>
+                                    <div className="font-black text-white mt-0.5">
                                       {severanceInfo.years}년 {severanceInfo.remDays}일 ({severanceInfo.diffDays}일)
                                     </div>
                                   </div>
                                   <div className="p-3 rounded-xl bg-white/10">
-                                    <div className="text-slate-300">1일 평균임금</div>
-                                    <div className="font-black text-sm mt-0.5 font-mono">{fmtKRW(severanceInfo.dailyAvgWage)}</div>
-                                  </div>
-                                  <div className="p-3 rounded-xl bg-white/10">
-                                    <div className="text-slate-300">지급 요건 (1년 이상)</div>
-                                    <div className="font-black text-sm mt-0.5">
-                                      {severanceInfo.isEligible ? "충족 (지급대상)" : "1년 미만 (충당중)"}
+                                    <div className="text-slate-300">월 평균임금</div>
+                                    <div className="font-mono font-black text-white mt-0.5">
+                                      {fmtKRW(severanceInfo.monthlyAvgWage)}
                                     </div>
                                   </div>
-                                  <div className="p-3 rounded-xl bg-emerald-500/25 border border-emerald-400/40">
-                                    <div className="text-emerald-200 font-bold">자동정산 퇴직금</div>
-                                    <div className="font-black text-base text-emerald-300 mt-0.5 font-mono">
+                                  <div className="p-3 rounded-xl bg-white/10">
+                                    <div className="text-slate-300">1일 평균임금</div>
+                                    <div className="font-mono font-black text-white mt-0.5">
+                                      {fmtKRW(severanceInfo.dailyAvgWage)}
+                                    </div>
+                                  </div>
+                                  <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-400/30">
+                                    <div className="text-emerald-200 font-bold">예상 퇴직금 정산액</div>
+                                    <div className="font-mono font-black text-emerald-300 text-sm mt-0.5">
                                       {fmtKRW(severanceInfo.estimatedSeverance)}
                                     </div>
                                   </div>
@@ -4250,78 +4544,24 @@
                               </div>
                             )}
 
-                            {/* 기본 정보(부서/직급/입사일) & 급여/수당/연장근로수당/4대보험 입력 */}
                             <form
                               onSubmit={(e) => handleSaveHrPayroll(e, activeEmp)}
                               className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4 text-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                                 <h2 className="text-sm font-black text-slate-900">
-                                  [{activeEmp.name} {activeEmp.position || ""}] 인사 · 급여 · 연장근로수당 · 4대보험 수정
+                                  [{activeEmp.name} {activeEmp.position || ""}] 급여 · 수당 · 4대보험 내역 입력
                                 </h2>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setAccountEditModal({
-                                      id: activeEmp.id,
-                                      name: activeEmp.name,
-                                      bank: activeEmp.bank || "기업은행",
-                                      account: activeEmp.account || "",
-                                      isManual: false,
-                                    })
-                                  }
-                                  className="px-3 py-1.5 rounded-xl bg-slate-100 font-bold text-slate-700"
+                                  onClick={() => setSignatureModalEmp(activeEmp)}
+                                  className="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 font-extrabold"
                                 >
-                                  계좌: {activeEmp.bank} {activeEmp.account || "미등록"} (수정)
+                                  ✍️ 결재 사인 등록 ({activeEmp.signatureData ? "등록됨" : "미등록"})
                                 </button>
                               </div>
 
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                                <div>
-                                  <label className="block font-bold text-slate-600 mb-1">소속 부서</label>
-                                  <select
-                                    value={activeEmp.department || "경영지원담당"}
-                                    onChange={(e) =>
-                                      setEmployees((prev) =>
-                                        prev.map((x) => (x.id === activeEmp.id ? { ...x, department: e.target.value } : x))
-                                      )
-                                    }
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                                  >
-                                    {departments.map((d) => (
-                                      <option key={d} value={d}>{d}</option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <label className="block font-bold text-slate-600 mb-1">직급</label>
-                                  <select
-                                    value={activeEmp.position || "사원"}
-                                    onChange={(e) =>
-                                      setEmployees((prev) =>
-                                        prev.map((x) => (x.id === activeEmp.id ? { ...x, position: e.target.value } : x))
-                                      )
-                                    }
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                                  >
-                                    {POSITIONS.map((p) => (
-                                      <option key={p} value={p}>{p}</option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <label className="block font-bold text-slate-600 mb-1">입사일 (퇴직금 기준)</label>
-                                  <input
-                                    type="date"
-                                    value={activeEmp.joinDate || todayStr}
-                                    onChange={(e) =>
-                                      setEmployees((prev) =>
-                                        prev.map((x) => (x.id === activeEmp.id ? { ...x, joinDate: e.target.value } : x))
-                                      )
-                                    }
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                                  />
-                                </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                                 <div>
                                   <label className="block font-bold text-slate-600 mb-1">세무 구분</label>
                                   <select
@@ -4334,9 +4574,6 @@
                                     <option value="일용근로">일용근로</option>
                                   </select>
                                 </div>
-                              </div>
-
-                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                                 <div>
                                   <label className="block font-bold text-slate-600 mb-1">기본급 (원)</label>
                                   <input
@@ -4376,18 +4613,18 @@
                                       />
                                     </div>
                                     <div>
-                                      <label className="block font-bold text-indigo-700 mb-1">고정연장근로수당</label>
+                                      <label className="block font-bold text-slate-600 mb-1">고정연장근로수당</label>
                                       <input
                                         type="number"
                                         value={hrPayrollForm.fixedOvertimeAllowance}
                                         onChange={(e) =>
                                           handleHrPayrollFieldChange("fixedOvertimeAllowance", e.target.value, activeEmp)
                                         }
-                                        className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/30 font-mono font-bold"
+                                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
                                       />
                                     </div>
                                     <div>
-                                      <label className="block font-bold text-slate-600 mb-1">인센티브 / 상여</label>
+                                      <label className="block font-bold text-slate-600 mb-1">인센티브</label>
                                       <input
                                         type="number"
                                         value={hrPayrollForm.incentive}
@@ -4400,41 +4637,38 @@
                               </div>
 
                               {hrPayrollForm.payType === "근로소득" && (
-                                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                                  <div className="font-black text-slate-800">4대보험 공제 내역 (직접 수정 가능)</div>
-                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                                    {[
-                                      { key: "np", label: "국민연금 (4.5%)" },
-                                      { key: "hi", label: "건강보험 (3.545%)" },
-                                      { key: "ltc", label: "장기요양보험" },
-                                      { key: "ei", label: "고용보험 (0.9%)" },
-                                    ].map((ins) => (
-                                      <div key={ins.key}>
-                                        <label className="block text-[11px] font-bold text-slate-500 mb-1">{ins.label}</label>
-                                        <input
-                                          type="number"
-                                          value={hrPayrollForm[ins.key]}
-                                          onChange={(e) =>
-                                            setHrPayrollForm((prev) => ({
-                                              ...prev,
-                                              [ins.key]: e.target.value,
-                                              useCustomInsurance: true,
-                                            }))
-                                          }
-                                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold"
-                                        />
-                                      </div>
-                                    ))}
-                                  </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                                  {[
+                                    { key: "np", label: "국민연금 (4.5%)" },
+                                    { key: "hi", label: "건강보험 (3.545%)" },
+                                    { key: "ltc", label: "장기요양보험" },
+                                    { key: "ei", label: "고용보험 (0.9%)" },
+                                  ].map((ins) => (
+                                    <div key={ins.key}>
+                                      <label className="block text-[11px] font-bold text-slate-500 mb-1">{ins.label}</label>
+                                      <input
+                                        type="number"
+                                        value={hrPayrollForm[ins.key]}
+                                        onChange={(e) =>
+                                          setHrPayrollForm((prev) => ({
+                                            ...prev,
+                                            [ins.key]: e.target.value,
+                                            useCustomInsurance: true,
+                                          }))
+                                        }
+                                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                                      />
+                                    </div>
+                                  ))}
                                 </div>
                               )}
 
                               <div className="flex justify-end">
                                 <button
                                   type="submit"
-                                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold"
+                                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold"
                                 >
-                                  급여 · 수당 · 4대보험 저장
+                                  급여내역 저장 (명세서 반영)
                                 </button>
                               </div>
                             </form>
@@ -4540,7 +4774,12 @@
 
                     const groupedMap = {};
                     filteredVendors.forEach((row) => {
-                      const key = vendorGroupMode === "VENDOR" ? row.vendorName : row.month;
+                      const key =
+                        vendorGroupMode === "VENDOR"
+                          ? row.vendorName
+                          : vendorGroupMode === "MONTH"
+                          ? `${row.month}월`
+                          : "전체 거래 내역 (일자순)";
                       if (!groupedMap[key]) groupedMap[key] = [];
                       groupedMap[key].push(row);
                     });
@@ -4766,6 +5005,13 @@
                               className={`px-3 py-1 rounded-lg ${vendorGroupMode === "MONTH" ? "bg-white shadow-sm" : "text-slate-500"}`}
                             >
                               월별 묶음
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setVendorGroupMode("ALL")}
+                              className={`px-3 py-1 rounded-lg ${vendorGroupMode === "ALL" ? "bg-white shadow-sm" : "text-slate-500"}`}
+                            >
+                              전체 일자순
                             </button>
                           </div>
                         </div>
@@ -5010,7 +5256,18 @@
                             <button
                               type="button"
                               onClick={() => {
-                                setManualForm((prev) => ({ ...prev, month: payrollMonth }));
+                                setEditingManualId(null);
+                                setManualForm({
+                                  companyId: "ENT",
+                                  month: payrollMonth,
+                                  name: "",
+                                  rrn: "",
+                                  payType: "세금계산서",
+                                  memo: "",
+                                  supplyAmount: "",
+                                  bank: "기업은행",
+                                  account: "",
+                                });
                                 setManualModalOpen(true);
                               }}
                               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
@@ -5056,7 +5313,26 @@
                                   {fmtKRW(item.netPay)}
                                 </td>
                                 <td className="py-2.5 px-3 font-mono text-[11px]">
-                                  {item.bank} {item.account || "미등록"}
+                                  <div className="flex items-center gap-1.5">
+                                    <span>{item.bank} {item.account || "미등록"}</span>
+                                    {(isCeo || item.id === currentUser.id) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAccountEditModal({
+                                            id: item.id,
+                                            name: item.name,
+                                            bank: item.bank === "-" ? "기업은행" : item.bank || "기업은행",
+                                            account: item.account === "-" ? "" : item.account || "",
+                                            isManual: Boolean(item.isManual),
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 font-bold text-[10px]"
+                                      >
+                                        수정
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
                                   <div className="flex justify-center gap-1">
@@ -5074,6 +5350,43 @@
                                     >
                                       서류({(payrollAttachments[item.id] || []).length})
                                     </button>
+                                    {isCeo && item.isManual && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const raw = manualPayrollItems.find((m) => m.id === item.id);
+                                            if (!raw) return;
+                                            setEditingManualId(raw.id);
+                                            setManualForm({
+                                              companyId: raw.companyId || "ENT",
+                                              month: raw.month || payrollMonth,
+                                              name: raw.name || "",
+                                              rrn: raw.rrn === "-" ? "" : raw.rrn || "",
+                                              payType: raw.payType || "세금계산서",
+                                              memo: raw.memo || "",
+                                              supplyAmount: String(raw.supplyAmount || ""),
+                                              bank: raw.bank === "-" ? "기업은행" : raw.bank || "기업은행",
+                                              account: raw.account === "-" ? "" : raw.account || "",
+                                            });
+                                            setManualModalOpen(true);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-amber-50 text-amber-800 font-bold"
+                                        >
+                                          수정
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setManualPayrollItems((prev) => prev.filter((m) => m.id !== item.id));
+                                            showToast(`[${item.name}] 수기 정산 내역이 삭제되었습니다.`);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-bold"
+                                        >
+                                          삭제
+                                        </button>
+                                      </>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -5262,7 +5575,7 @@
                                 <th className="py-2.5 px-3 text-left">거래처 / 적요</th>
                                 <th className="py-2.5 px-3 text-center">계정과목</th>
                                 <th className="py-2.5 px-3 text-right">금액</th>
-                                <th className="py-2.5 px-3 text-center">손익반영</th>
+                                <th className="py-2.5 px-3 text-center">손익반영 · 관리</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -5305,19 +5618,31 @@
                                         {fmtKRW(t.amount)}
                                       </td>
                                       <td className="py-2.5 px-3 text-center">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setBankTxs((prev) =>
-                                              prev.map((x) => (x.id === t.id ? { ...x, excludePnl: !x.excludePnl } : x))
-                                            )
-                                          }
-                                          className={`px-2.5 py-1 rounded-lg font-bold ${
-                                            t.excludePnl ? "bg-slate-200 text-slate-600" : "bg-emerald-50 text-emerald-700"
-                                          }`}
-                                        >
-                                          {t.excludePnl ? "손익제외" : "손익포함"}
-                                        </button>
+                                        <div className="flex items-center justify-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setBankTxs((prev) =>
+                                                prev.map((x) => (x.id === t.id ? { ...x, excludePnl: !x.excludePnl } : x))
+                                              )
+                                            }
+                                            className={`px-2.5 py-1 rounded-lg font-bold ${
+                                              t.excludePnl ? "bg-slate-200 text-slate-600" : "bg-emerald-50 text-emerald-700"
+                                            }`}
+                                          >
+                                            {t.excludePnl ? "손익제외" : "손익포함"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setBankTxs((prev) => prev.filter((x) => x.id !== t.id));
+                                              showToast("통장 거래내역이 삭제되었습니다.");
+                                            }}
+                                            className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold"
+                                          >
+                                            삭제
+                                          </button>
+                                        </div>
                                       </td>
                                     </tr>
                                   ))
@@ -5333,7 +5658,7 @@
                 {/* ============================================================ */}
                 {/* TAB 9: 관리자 설정 / 내 계정 설정 (본인 로그인 비밀번호로 정산·손익 열람) */}
                 {/* ============================================================ */}
-                {!isDayWorker && activeTab === "admin" && (() => {
+                {activeTab === "admin" && (() => {
                   const isCeoAccountLoggedIn =
                     isCeo &&
                     currentUser?.role === "대표" &&
@@ -5591,173 +5916,195 @@
             </main>
           </div>
 
+          {/* 모바일 하단 빠른 탭 바 */}
+          <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 flex justify-around">
+            {menuItems.slice(0, 5).map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectTab(item.id)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${
+                    active ? "bg-blue-600 text-white" : "text-slate-500"
+                  }`}
+                >
+                  {item.label.split(" ")[0]}
+                </button>
+              );
+            })}
+          </nav>
+
           {/* ==================================================================== */}
-          {/* 모달 A-00: 근태 기록 수정 모달 (대표 · 담당 전용) */}
+          {/* 모달 J: 급여 · 정산 명세서 서류 및 첨부파일 업로드 모달 */}
           {/* ==================================================================== */}
-          {editingAttendanceModal && isAdminOrCeo && (
+          {attachPayrollTarget && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <form
-                onSubmit={handleSaveAttendanceEdit}
-                className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs"
-              >
+              <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <div>
                     <h3 className="text-base font-black text-slate-900">
-                      [{editingAttendanceModal.empName} {editingAttendanceModal.empPosition || ""}] 근태 기록 수정
+                      [{attachPayrollTarget.name}] 명세서 · 정산 서류 첨부파일
                     </h3>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      대표 · 담당 전용 권한으로 출퇴근 시간 및 초과근무를 수정할 수 있습니다.
+                      급여명세서, 정산내역서, 세금계산서, 원천징수영수증 파일을 업로드하고 내려받을 수 있습니다.
                     </p>
                   </div>
-                  <button type="button" onClick={() => setEditingAttendanceModal(null)} className="text-slate-400 font-black">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachPayrollTarget(null);
+                      setPayrollAttachForm({
+                        category: "급여명세서",
+                        title: "",
+                        memo: "",
+                        fileName: "",
+                        fileSize: "",
+                        mimeType: "",
+                        dataUrl: "",
+                        url: "",
+                      });
+                    }}
+                    className="text-slate-400 font-black"
+                  >
                     ✕
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">근무일자</label>
-                    <input
-                      type="date"
-                      required
-                      value={editingAttendanceModal.date}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, date: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">근무지 / GPS 위치</label>
-                    <input
-                      type="text"
-                      value={editingAttendanceModal.site}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, site: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">출근 시각</label>
-                    <input
-                      type="time"
-                      value={editingAttendanceModal.clockIn}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, clockIn: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">퇴근 시각</label>
-                    <input
-                      type="time"
-                      value={editingAttendanceModal.clockOut}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, clockOut: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">연장근무 (h)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={editingAttendanceModal.overtimeHours}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, overtimeHours: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">휴일/야간근무 (h)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={editingAttendanceModal.holidayHours}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, holidayHours: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block font-bold text-slate-600 mb-1">비고 / 수정 사유</label>
+                <form onSubmit={handleSavePayrollAttachment} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2">
+                    <select
+                      value={payrollAttachForm.category}
+                      onChange={(e) => setPayrollAttachForm({ ...payrollAttachForm, category: e.target.value })}
+                      className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-bold"
+                    >
+                      <option value="급여명세서">급여명세서</option>
+                      <option value="정산내역서">정산내역서</option>
+                      <option value="세금계산서">세금계산서</option>
+                      <option value="원천징수영수증">원천징수영수증</option>
+                      <option value="기타 증빙">기타 증빙</option>
+                    </select>
                     <input
                       type="text"
-                      value={editingAttendanceModal.note}
-                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, note: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                      value={payrollAttachForm.title}
+                      onChange={(e) => setPayrollAttachForm({ ...payrollAttachForm, title: e.target.value })}
+                      placeholder="서류 제목 (파일 선택 시 자동입력)"
+                      className="col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-white"
                     />
                   </div>
-                </div>
 
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditingAttendanceModal(null)}
-                    className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
-                  >
-                    취소
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold"
-                  >
-                    근태 수정 저장
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* ==================================================================== */}
-          {/* 모달 A-0: ENT 로고 클릭 통장·손익 히든메뉴 열기 비밀번호 모달 */}
-          {/* ==================================================================== */}
-          {hiddenPnlModalOpen && isCeo && (
-            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-center">
-                <h3 className="text-base font-black text-slate-900">
-                  🔒 통장 · 손익계산 히든 메뉴 열기
-                </h3>
-                <p className="text-xs text-slate-500">
-                  <strong>{currentUser.name}</strong>님의 본인 로그인 비밀번호를 입력해 주세요.
-                </p>
-                <form onSubmit={handleConfirmHiddenPnlUnlock} className="space-y-3">
-                  <input
-                    type="password"
-                    autoFocus
-                    value={hiddenPnlPwInput}
-                    onChange={(e) => setHiddenPnlPwInput(e.target.value)}
-                    placeholder="본인 비밀번호 입력"
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-center font-bold tracking-widest"
-                  />
-                  {hiddenPnlPwError && <div className="text-xs font-bold text-rose-600">{hiddenPnlPwError}</div>}
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={payrollAttachFileRef}
+                      type="file"
+                      accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,image/*"
+                      onChange={handlePayrollAttachFileSelect}
+                      className="hidden"
+                    />
                     <button
                       type="button"
-                      onClick={() => setHiddenPnlModalOpen(false)}
-                      className="py-2.5 rounded-xl border border-slate-200 text-xs font-bold"
+                      onClick={() => payrollAttachFileRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-extrabold"
                     >
-                      취소
+                      📎 첨부파일 선택 (PDF/엑셀/이미지)
                     </button>
-                    <button
-                      type="submit"
-                      className="py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold"
-                    >
-                      히든 메뉴 열기
+                    {payrollAttachForm.fileName ? (
+                      <span className="text-[11px] font-bold text-emerald-700 truncate flex-1">
+                        선택됨: {payrollAttachForm.fileName} ({payrollAttachForm.fileSize})
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">선택된 파일 없음</span>
+                    )}
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={payrollAttachForm.memo}
+                      onChange={(e) => setPayrollAttachForm({ ...payrollAttachForm, memo: e.target.value })}
+                      placeholder="메모 (귀속월, 비고 등)"
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                    <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold shrink-0">
+                      + 서류 등록
                     </button>
                   </div>
                 </form>
+
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {(payrollAttachments[attachPayrollTarget.id] || []).length === 0 ? (
+                    <div className="py-6 text-center text-slate-400 border border-dashed border-slate-200 rounded-2xl">
+                      첨부된 명세서 · 정산 서류가 없습니다.
+                    </div>
+                  ) : (
+                    (payrollAttachments[attachPayrollTarget.id] || []).map((a) => (
+                      <div key={a.id} className="p-3 rounded-xl border border-slate-200 flex justify-between items-center gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px]">
+                              {a.category || "서류"}
+                            </span>
+                            <span className="font-extrabold text-slate-900 truncate">{a.title}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {a.date} {a.fileName ? `· 파일: ${a.fileName} (${a.fileSize || ""})` : ""} {a.memo ? `· ${a.memo}` : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadPayrollAttachment(attachPayrollTarget, a)}
+                            className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold"
+                          >
+                            다운로드
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPayrollAttachments((prev) => ({
+                                ...prev,
+                                [attachPayrollTarget.id]: (prev[attachPayrollTarget.id] || []).filter((x) => x.id !== a.id),
+                              }))
+                            }
+                            className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold"
+                          >
+                            삭제
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 A: 비밀번호 인증 모달 (본인 로그인 비밀번호 사용) */}
+          {/* 모달 A: 정산 · 재무 본인 비밀번호 인증 모달 */}
           {/* ==================================================================== */}
           {pwModalTargetTab && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
               <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-center">
-                <h3 className="text-base font-black text-slate-900">
-                  🔒 [{TAB_LABELS[pwModalTargetTab]}] 보안 인증
-                </h3>
-                <p className="text-xs text-slate-500">
-                  <strong>{currentUser.name}</strong>님의 본인 로그인 비밀번호를 입력해 주세요.
-                </p>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setPwModalTargetTab(null)}
+                    className="text-slate-400 hover:text-slate-600 font-black text-sm"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto -mt-3 text-xl">
+                  🔒
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">
+                    [{TAB_LABELS[pwModalTargetTab] || "정산 · 재무"}] 보안 인증
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    <strong>{currentUser.name}</strong>님의 본인 로그인 비밀번호를 입력해 주세요.
+                  </p>
+                </div>
                 <form onSubmit={handleVerifyPassword} className="space-y-3">
                   <input
                     type="password"
@@ -5765,14 +6112,21 @@
                     value={pwInput}
                     onChange={(e) => setPwInput(e.target.value)}
                     placeholder="본인 비밀번호 입력"
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-center font-bold tracking-widest"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-center text-sm font-bold tracking-widest focus:outline-none focus:border-blue-500"
                   />
                   {pwError && <div className="text-xs font-bold text-rose-600">{pwError}</div>}
                   <div className="grid grid-cols-2 gap-2">
-                    <button type="button" onClick={() => setPwModalTargetTab(null)} className="py-2.5 rounded-xl border border-slate-200 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPwModalTargetTab(null)}
+                      className="py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                    >
                       취소
                     </button>
-                    <button type="submit" className="py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold">
+                    <button
+                      type="submit"
+                      className="py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold"
+                    >
                       잠금 해제
                     </button>
                   </div>
@@ -5782,322 +6136,166 @@
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 B: 전자결재 승인/반려 코멘트 모달 */}
+          {/* 모달 B: 대표자 전용 통장·손익 히든 메뉴 비밀번호 확인 모달 */}
           {/* ==================================================================== */}
-          {approvalActionModal && (
+          {hiddenPnlModalOpen && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <h3 className="text-base font-black text-slate-900">
-                    결재 {approvalActionModal.action} ({currentUser.name} {currentUser.position || currentRole})
-                  </h3>
-                  <button type="button" onClick={() => setApprovalActionModal(null)} className="text-slate-400 font-black">✕</button>
-                </div>
-                <textarea
-                  rows={3}
-                  value={approvalCommentInput}
-                  onChange={(e) => setApprovalCommentInput(e.target.value)}
-                  placeholder="결재 의견 / 코멘트를 입력하세요"
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
-                />
-                <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setApprovalActionModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
-                    취소
-                  </button>
+              <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-center">
+                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={handleConfirmApprovalAction}
-                    className={`px-5 py-2 rounded-xl text-white font-extrabold ${
-                      approvalActionModal.action === "반려" ? "bg-rose-600" : "bg-blue-600"
-                    }`}
+                    onClick={() => setHiddenPnlModalOpen(false)}
+                    className="text-slate-400 hover:text-slate-600 font-black text-sm"
                   >
-                    {approvalActionModal.action} 확정
+                    ✕
                   </button>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* ==================================================================== */}
-          {/* 모달 C: 직원별 전자결재 사인 등록 패드 모달 */}
-          {/* ==================================================================== */}
-          {signatureModalEmp && (
-            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div>
-                    <h3 className="text-base font-black text-slate-900">
-                      ✍️ [{signatureModalEmp.name} {signatureModalEmp.position || ""}] 전자결재 사인 등록
-                    </h3>
-                    <p className="text-[11px] text-slate-500">아래 서명란에 마우스나 터치로 직접 서명하거나 이미지를 업로드하세요.</p>
-                  </div>
-                  <button type="button" onClick={() => setSignatureModalEmp(null)} className="text-slate-400 font-black">✕</button>
+                <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto -mt-3 text-xl">
+                  🔐
                 </div>
-
-                {signatureModalEmp.signatureData && (
-                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                    <span className="font-bold text-slate-600">현재 등록된 사인:</span>
-                    <img src={signatureModalEmp.signatureData} alt="현재사인" className="h-10 bg-white px-2 rounded border" />
-                  </div>
-                )}
-
-                <canvas
-                  ref={sigCanvasRef}
-                  width={380}
-                  height={160}
-                  onMouseDown={startSigDraw}
-                  onMouseMove={moveSigDraw}
-                  onMouseUp={endSigDraw}
-                  onMouseLeave={endSigDraw}
-                  onTouchStart={startSigDraw}
-                  onTouchMove={moveSigDraw}
-                  onTouchEnd={endSigDraw}
-                  className="w-full h-40 rounded-2xl border-2 border-dashed border-indigo-300 bg-slate-50 touch-none cursor-crosshair"
-                />
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex gap-1.5">
-                    <button type="button" onClick={clearSigCanvas} className="px-3 py-1.5 rounded-xl bg-slate-100 font-bold text-slate-700">
-                      지우기
-                    </button>
-                    <label className="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 font-bold cursor-pointer">
-                      이미지 업로드
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          const reader = new FileReader();
-                          reader.onload = () => handleSaveSignatureData(reader.result);
-                          reader.readAsDataURL(f);
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const canvas = sigCanvasRef.current;
-                      if (!canvas) return;
-                      handleSaveSignatureData(canvas.toDataURL("image/png"));
-                    }}
-                    className="px-5 py-2 rounded-xl bg-blue-600 text-white font-extrabold"
-                  >
-                    사인 저장하기
-                  </button>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">통장 · 손익계산 히든 메뉴 열기</h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    대표자 <strong>{currentUser.name}</strong>님의 본인 비밀번호를 입력해 주세요.
+                  </p>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* ==================================================================== */}
-          {/* 모달 D: 자재업체 정산 수정 모달 */}
-          {/* ==================================================================== */}
-          {editingVendorModal && (
-            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <form
-                onSubmit={handleSaveVendorEdit}
-                className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto"
-              >
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <h3 className="text-base font-black text-slate-900">자재업체 정산 내역 수정</h3>
-                  <button type="button" onClick={() => setEditingVendorModal(null)} className="text-slate-400 font-black">✕</button>
-                </div>
-
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">사업자</label>
-                    <select
-                      disabled={!isCeo}
-                      value={editingVendorModal.companyId}
-                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, companyId: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                    >
-                      <option value="ENT">㈜이앤티</option>
-                      <option value="SP">에스피정보통신</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">거래일자</label>
-                    <input
-                      type="date"
-                      value={editingVendorModal.date}
-                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, date: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">자재업체</label>
-                    <select
-                      value={editingVendorModal.vendorName}
-                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, vendorName: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                    >
-                      {MATERIAL_VENDORS.map((v) => (
-                        <option key={v} value={v}>{v}</option>
-                      ))}
-                      <option value="직접입력">직접입력</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                  <div className="flex justify-between items-center">
-                    <span className="font-black">품목 · 규격 · 수량 · 단가</span>
+                <form onSubmit={handleConfirmHiddenPnlUnlock} className="space-y-3">
+                  <input
+                    type="password"
+                    autoFocus
+                    value={hiddenPnlPwInput}
+                    onChange={(e) => setHiddenPnlPwInput(e.target.value)}
+                    placeholder="본인 비밀번호 입력"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-center text-sm font-bold tracking-widest focus:outline-none focus:border-blue-500"
+                  />
+                  {hiddenPnlPwError && <div className="text-xs font-bold text-rose-600">{hiddenPnlPwError}</div>}
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        setEditingVendorModal((prev) => ({
-                          ...prev,
-                          items: [...(prev.items || []), { name: "", spec: "", qty: 1, unitPrice: 0 }],
-                        }))
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-violet-600 text-white font-bold"
+                      onClick={() => setHiddenPnlModalOpen(false)}
+                      className="py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
                     >
-                      + 품목 추가
+                      취소
+                    </button>
+                    <button
+                      type="submit"
+                      className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold"
+                    >
+                      메뉴 열기
                     </button>
                   </div>
-                  {(editingVendorModal.items || []).map((it, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                      <input
-                        type="text"
-                        placeholder="품목명"
-                        value={it.name}
-                        onChange={(e) =>
-                          setEditingVendorModal((prev) => ({
-                            ...prev,
-                            items: prev.items.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
-                          }))
-                        }
-                        className="col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
-                      />
-                      <input
-                        type="text"
-                        placeholder="규격"
-                        value={it.spec || ""}
-                        onChange={(e) =>
-                          setEditingVendorModal((prev) => ({
-                            ...prev,
-                            items: prev.items.map((row, i) => (i === idx ? { ...row, spec: e.target.value } : row)),
-                          }))
-                        }
-                        className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
-                      />
-                      <input
-                        type="number"
-                        placeholder="수량"
-                        value={it.qty}
-                        onChange={(e) =>
-                          setEditingVendorModal((prev) => ({
-                            ...prev,
-                            items: prev.items.map((row, i) => (i === idx ? { ...row, qty: e.target.value } : row)),
-                          }))
-                        }
-                        className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
-                      />
-                      <input
-                        type="number"
-                        placeholder="단가"
-                        value={it.unitPrice}
-                        onChange={(e) =>
-                          setEditingVendorModal((prev) => ({
-                            ...prev,
-                            items: prev.items.map((row, i) => (i === idx ? { ...row, unitPrice: e.target.value } : row)),
-                          }))
-                        }
-                        className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingVendorModal((prev) => ({
-                            ...prev,
-                            items: prev.items.length > 1 ? prev.items.filter((_, i) => i !== idx) : prev.items,
-                          }))
-                        }
-                        className="col-span-1 py-1.5 rounded-lg bg-rose-50 text-rose-600 font-bold"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setEditingVendorModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
-                    취소
-                  </button>
-                  <button type="submit" className="px-5 py-2 rounded-xl bg-violet-600 text-white font-extrabold">
-                    수정 저장
-                  </button>
-                </div>
-              </form>
+                </form>
+              </div>
             </div>
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 E: 자재업체 상세내역 모달 */}
+          {/* 모달 E: 자재업체별 상세내역 모달 */}
           {/* ==================================================================== */}
           {vendorDetailModal && (() => {
-            const targetVName = vendorDetailModal.vendorName;
-            const vendorRows = vendorSettlements.filter(
-              (v) => isVisibleCompany(v.companyId) && v.vendorName === targetVName
-            );
-            const vTotalSupply = vendorRows.reduce((s, r) => s + (Number(r.supplyAmount) || 0), 0);
-            const vTotalVat = vendorRows.reduce((s, r) => s + (Number(r.vat) || 0), 0);
-            const vUnpaid = vendorRows
-              .filter((r) => r.payStatus === "미지급")
+            const targetVendorName = vendorDetailModal.vendorName;
+            const vendorAllRows = vendorSettlements
+              .filter((v) => isVisibleCompany(v.companyId) && v.vendorName === targetVendorName)
+              .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+            const sumSupply = vendorAllRows.reduce((s, r) => s + (Number(r.supplyAmount) || 0), 0);
+            const sumVat = vendorAllRows.reduce((s, r) => s + (Number(r.vat) || 0), 0);
+            const sumTotal = sumSupply + sumVat;
+            const sumPaid = vendorAllRows
+              .filter((r) => r.payStatus === "지급완료")
               .reduce((s, r) => s + (Number(r.supplyAmount) || 0) + (Number(r.vat) || 0), 0);
+            const sumUnpaid = sumTotal - sumPaid;
 
             return (
               <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-                <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+                  <div className="flex items-start justify-between border-b border-slate-200 pb-3">
                     <div>
-                      <h3 className="text-base font-black text-slate-900">[{targetVName}] 정산 상세내역 ({vendorRows.length}건)</h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        총 공급가액 {fmtKRW(vTotalSupply)} · VAT {fmtKRW(vTotalVat)} · 미지급 잔액{" "}
-                        <strong className="text-rose-600">{fmtKRW(vUnpaid)}</strong>
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-lg font-black text-slate-900">{targetVendorName}</h3>
+                        <span className="px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 font-extrabold">
+                          총 {vendorAllRows.length}건
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">업체별 누적 정산 내역 및 미지급 잔액 현황</p>
                     </div>
-                    <button type="button" onClick={() => setVendorDetailModal(null)} className="text-slate-400 font-black">✕</button>
+                    <button type="button" onClick={() => setVendorDetailModal(null)} className="text-slate-400 font-black text-sm">
+                      ✕
+                    </button>
                   </div>
 
-                  {vendorRows.length === 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                      <div className="text-slate-500 font-bold">총 공급가액</div>
+                      <div className="text-sm font-black font-mono text-slate-900 mt-1">{fmtKRW(sumSupply)}</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                      <div className="text-slate-500 font-bold">총 합계 (VAT포함)</div>
+                      <div className="text-sm font-black font-mono text-violet-700 mt-1">{fmtKRW(sumTotal)}</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80">
+                      <div className="text-emerald-700 font-bold">지급완료</div>
+                      <div className="text-sm font-black font-mono text-emerald-800 mt-1">{fmtKRW(sumPaid)}</div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-rose-50/70 border border-rose-200/80">
+                      <div className="text-rose-700 font-bold">미지급 잔액</div>
+                      <div className="text-sm font-black font-mono text-rose-700 mt-1">{fmtKRW(sumUnpaid)}</div>
+                    </div>
+                  </div>
+
+                  {vendorAllRows.length === 0 ? (
                     <div className="py-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-2xl">
-                      [{targetVName}]에 등록된 정산 내역이 없습니다. 아래 버튼으로 바로 등록할 수 있습니다.
+                      등록된 정산 거래 내역이 없습니다.
                     </div>
                   ) : (
-                    <div className="space-y-3">
-                      {vendorRows.map((r) => (
-                        <div key={r.id} className="p-3.5 rounded-2xl border border-slate-200 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                            <div className="flex items-center gap-2">
-                              <CompanyBadge companyId={r.companyId} />
-                              <span className="font-mono">{r.date}</span>
-                              <span className={`px-2 py-0.5 rounded text-[10px] ${r.payStatus === "지급완료" ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"}`}>
-                                {r.payStatus}
-                              </span>
-                            </div>
-                            <span className="text-violet-700 font-mono">합계 {fmtKRW((Number(r.supplyAmount) || 0) + (Number(r.vat) || 0))}</span>
-                          </div>
-                          {r.items && r.items.length > 0 ? (
-                            r.items.map((it, idx) => (
-                              <div key={idx} className="flex justify-between text-slate-600 pl-2 border-l-2 border-violet-300">
-                                <span>{it.name} {it.spec ? `[${it.spec}]` : ""} · {it.qty}개 × {fmtNum(it.unitPrice)}원</span>
-                                <span className="font-mono font-bold">{fmtKRW(it.amount)}</span>
-                              </div>
-                            ))
-                          ) : (
-                            <div className="flex justify-between text-slate-600 pl-2 border-l-2 border-violet-300">
-                              <span>{r.itemSummary || "자재 납품"}</span>
-                              <span className="font-mono font-bold">{fmtKRW(r.supplyAmount)}</span>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                    <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold">
+                            <th className="py-2 px-3 text-left">사업자</th>
+                            <th className="py-2 px-3 text-left">거래일</th>
+                            <th className="py-2 px-3 text-left">품목 · 규격 · 수량 · 단가</th>
+                            <th className="py-2 px-3 text-right">공급가액</th>
+                            <th className="py-2 px-3 text-right">VAT</th>
+                            <th className="py-2 px-3 text-right">합계</th>
+                            <th className="py-2 px-3 text-center">상태</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {vendorAllRows.map((r) => (
+                            <tr key={r.id} className="hover:bg-slate-50">
+                              <td className="py-2 px-3"><CompanyBadge companyId={r.companyId} /></td>
+                              <td className="py-2 px-3 font-mono">{r.date}</td>
+                              <td className="py-2 px-3">
+                                {r.items && r.items.length > 0 ? (
+                                  r.items.map((it, idx) => (
+                                    <div key={idx} className="text-[11px]">
+                                      <strong>{it.name}</strong> {it.spec ? `[${it.spec}]` : ""} · {it.qty}개 × {fmtNum(it.unitPrice)}원
+                                    </div>
+                                  ))
+                                ) : (
+                                  <span>{r.itemSummary}</span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono">{fmtKRW(r.supplyAmount)}</td>
+                              <td className="py-2 px-3 text-right font-mono text-slate-500">{fmtKRW(r.vat)}</td>
+                              <td className="py-2 px-3 text-right font-mono font-black">
+                                {fmtKRW((Number(r.supplyAmount) || 0) + (Number(r.vat) || 0))}
+                              </td>
+                              <td className="py-2 px-3 text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    r.payStatus === "지급완료"
+                                      ? "bg-emerald-100 text-emerald-700"
+                                      : "bg-rose-100 text-rose-700"
+                                  }`}
+                                >
+                                  {r.payStatus}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
 
@@ -6108,12 +6306,12 @@
                         setVendorDetailModal(null);
                         setVendorForm((prev) => ({
                           ...prev,
-                          vendorName: MATERIAL_VENDORS.includes(targetVName) ? targetVName : "직접입력",
-                          customVendor: MATERIAL_VENDORS.includes(targetVName) ? "" : targetVName,
+                          vendorName: MATERIAL_VENDORS.includes(targetVendorName) ? targetVendorName : "직접입력",
+                          customVendor: MATERIAL_VENDORS.includes(targetVendorName) ? "" : targetVendorName,
                         }));
                         setShowVendorForm(true);
                       }}
-                      className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold"
+                      className="px-4 py-2 rounded-xl bg-violet-600 text-white font-extrabold"
                     >
                       + 이 업체 새 정산 등록
                     </button>
@@ -6131,146 +6329,109 @@
           })()}
 
           {/* ==================================================================== */}
-          {/* 모달 F: 법정 표준 급여 · 정산 상세 명세서 모달 (4대보험 상세 표시) */}
+          {/* 모달 F: 월별 급여 · 정산 명세서 출력 모달 */}
           {/* ==================================================================== */}
           {payslipModalItem && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
               <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto text-xs">
-                <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
+                <div className="flex items-start justify-between border-b border-slate-200 pb-4">
                   <div>
                     <CompanyBadge companyId={payslipModalItem.companyId} />
-                    <h2 className="text-xl font-black text-slate-900 mt-1.5">
-                      {payrollMonth}월 {payslipModalItem.payType === "근로소득" ? "급 여 명 세 서" : "정 산 명 세 서"}
+                    <h2 className="text-lg font-black text-slate-900 mt-1.5">
+                      {payrollMonth}월 {payslipModalItem.payType === "근로소득" ? "급여명세서" : "정산명세서"}
                     </h2>
-                    <div className="text-slate-500 mt-1">
-                      지급계좌: <strong>{payslipModalItem.bank} {payslipModalItem.account || "미등록"}</strong>
+                    <div className="text-slate-400 mt-0.5">
+                      지급계좌: <strong className="text-slate-700">{payslipModalItem.bank} {payslipModalItem.account || "미등록"}</strong>
                     </div>
                   </div>
-                  <button type="button" onClick={() => setPayslipModalItem(null)} className="no-print text-slate-400 font-black">
+                  <button type="button" onClick={() => setPayslipModalItem(null)} className="text-slate-400 font-black text-sm">
                     ✕
                   </button>
                 </div>
 
-                {/* 인적사항 표 */}
-                <table className="w-full border border-slate-300 text-xs">
-                  <tbody>
-                    <tr className="border-b border-slate-300">
-                      <th className="bg-slate-100 py-2 px-3 text-left w-24 border-r border-slate-300">성명 / 직급</th>
-                      <td className="py-2 px-3 font-extrabold border-r border-slate-300">
-                        {payslipModalItem.name} {payslipModalItem.position || ""}
-                      </td>
-                      <th className="bg-slate-100 py-2 px-3 text-left w-24 border-r border-slate-300">소속 부서</th>
-                      <td className="py-2 px-3 font-bold">{payslipModalItem.department || "경영지원담당"}</td>
-                    </tr>
-                    <tr>
-                      <th className="bg-slate-100 py-2 px-3 text-left border-r border-slate-300">소득 구분</th>
-                      <td className="py-2 px-3 font-bold border-r border-slate-300">{payslipModalItem.payType}</td>
-                      <th className="bg-slate-100 py-2 px-3 text-left border-r border-slate-300">산출 근거</th>
-                      <td className="py-2 px-3 text-indigo-700 font-bold">{payslipModalItem.memo}</td>
-                    </tr>
-                  </tbody>
-                </table>
-
-                {/* 지급 및 4대보험 공제 상세 테이블 */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="border border-slate-300 rounded-2xl overflow-hidden">
-                    <div className="bg-blue-50 py-2.5 px-4 font-black text-blue-900 border-b border-slate-300">
-                      1. 지급 내역 (과세 / 비과세)
-                    </div>
-                    <div className="p-4 space-y-2">
-                      <div className="flex justify-between">
-                        <span>기본급 (통상시급 {fmtNum(payslipModalItem.hourlyRate)}원)</span>
-                        <span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>식대 (비과세)</span>
-                        <span className="font-mono">{fmtKRW(payslipModalItem.mealAllowance)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>자가운전보조금 (비과세)</span>
-                        <span className="font-mono">{fmtKRW(payslipModalItem.carAllowance)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>직책수당</span>
-                        <span className="font-mono">{fmtKRW(payslipModalItem.positionAllowance)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>연장 · 야간 · 휴일근로수당</span>
-                        <span className="font-mono">{fmtKRW(payslipModalItem.overtimePay)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>인센티브 / 상여</span>
-                        <span className="font-mono">{fmtKRW(payslipModalItem.incentive)}</span>
-                      </div>
-                      <div className="pt-2 border-t border-slate-200 flex justify-between text-[11px] text-slate-500">
-                        <span>과세 대상 급여 / 비과세 급여</span>
-                        <span className="font-mono">
-                          {fmtNum(payslipModalItem.taxablePay)} / {fmtNum(payslipModalItem.nonTaxablePay)}원
-                        </span>
-                      </div>
-                      <div className="pt-2 border-t-2 border-slate-300 flex justify-between font-black text-blue-900 text-sm">
-                        <span>지급총액 (A)</span>
-                        <span className="font-mono">{fmtKRW(payslipModalItem.grossPay)}</span>
-                      </div>
-                    </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <div className="text-slate-400">성명 / 업체명</div>
+                    <div className="font-black text-slate-900 mt-0.5">{payslipModalItem.name}</div>
                   </div>
-
-                  <div className="border border-slate-300 rounded-2xl overflow-hidden">
-                    <div className="bg-rose-50 py-2.5 px-4 font-black text-rose-900 border-b border-slate-300">
-                      2. 4대보험 및 세액 공제 내역
-                    </div>
-                    <div className="p-4 space-y-2">
-                      {payslipModalItem.payType === "세금계산서" ? (
-                        <div className="flex justify-between">
-                          <span>부가가치세 (VAT 10%)</span>
-                          <span className="font-mono font-bold text-blue-700">+{fmtKRW(payslipModalItem.vat)}</span>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="flex justify-between">
-                            <span>국민연금 (4.5%)</span>
-                            <span className="font-mono font-bold">{fmtKRW(payslipModalItem.np)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>건강보험 (3.545%)</span>
-                            <span className="font-mono font-bold">{fmtKRW(payslipModalItem.hi)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>장기요양보험 (건강보험×12.95%)</span>
-                            <span className="font-mono font-bold">{fmtKRW(payslipModalItem.ltc)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>고용보험 (0.9%)</span>
-                            <span className="font-mono font-bold">{fmtKRW(payslipModalItem.ei)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>근로/사업 소득세</span>
-                            <span className="font-mono">{fmtKRW(payslipModalItem.incomeTax)}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>지방소득세 (소득세×10%)</span>
-                            <span className="font-mono">{fmtKRW(payslipModalItem.localTax)}</span>
-                          </div>
-                          <div className="pt-2 border-t-2 border-slate-300 flex justify-between font-black text-rose-700 text-sm">
-                            <span>공제합계 (B)</span>
-                            <span className="font-mono">{fmtKRW(payslipModalItem.totalDeduction)}</span>
-                          </div>
-                        </>
-                      )}
-                    </div>
+                  <div>
+                    <div className="text-slate-400">직급 / 구분</div>
+                    <div className="font-bold mt-0.5">{payslipModalItem.position} ({payslipModalItem.payType})</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">주민/사업자번호</div>
+                    <div className="font-mono font-bold mt-0.5">{maskRRN(payslipModalItem.rrn)}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">산출근거</div>
+                    <div className="font-bold text-indigo-700 mt-0.5">{payslipModalItem.memo}</div>
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex items-center justify-between">
-                  <span className="text-sm font-black text-emerald-950">차인지급액 (실수령액 A - B)</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
+                    <div className="font-extrabold text-blue-700 border-b border-slate-100 pb-2">지급 내역</div>
+                    <div className="flex justify-between"><span>기본급 / 공급가액</span><span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span></div>
+                    {payslipModalItem.mealAllowance > 0 && (
+                      <div className="flex justify-between"><span>식대 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.mealAllowance)}</span></div>
+                    )}
+                    {payslipModalItem.carAllowance > 0 && (
+                      <div className="flex justify-between"><span>차량유지비 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.carAllowance)}</span></div>
+                    )}
+                    {payslipModalItem.positionAllowance > 0 && (
+                      <div className="flex justify-between"><span>직책수당</span><span className="font-mono">{fmtKRW(payslipModalItem.positionAllowance)}</span></div>
+                    )}
+                    {payslipModalItem.overtimePay > 0 && (
+                      <div className="flex justify-between"><span>연장·휴일수당</span><span className="font-mono">{fmtKRW(payslipModalItem.overtimePay)}</span></div>
+                    )}
+                    {payslipModalItem.incentive > 0 && (
+                      <div className="flex justify-between"><span>인센티브</span><span className="font-mono">{fmtKRW(payslipModalItem.incentive)}</span></div>
+                    )}
+                    <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-blue-900">
+                      <span>지급 합계</span><span>{fmtKRW(payslipModalItem.grossPay)}</span>
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
+                    <div className="font-extrabold text-rose-700 border-b border-slate-100 pb-2">
+                      {payslipModalItem.payType === "세금계산서" ? "부가가치세 (VAT)" : "공제 내역"}
+                    </div>
+                    {payslipModalItem.payType === "세금계산서" ? (
+                      <div className="flex justify-between"><span>부가가치세 (10%)</span><span className="font-mono font-bold text-blue-700">+{fmtKRW(payslipModalItem.vat)}</span></div>
+                    ) : (
+                      <>
+                        {payslipModalItem.np > 0 && <div className="flex justify-between"><span>국민연금 (4.5%)</span><span className="font-mono">{fmtKRW(payslipModalItem.np)}</span></div>}
+                        {payslipModalItem.hi > 0 && <div className="flex justify-between"><span>건강보험 (3.545%)</span><span className="font-mono">{fmtKRW(payslipModalItem.hi)}</span></div>}
+                        {payslipModalItem.ltc > 0 && <div className="flex justify-between"><span>장기요양보험</span><span className="font-mono">{fmtKRW(payslipModalItem.ltc)}</span></div>}
+                        {payslipModalItem.ei > 0 && <div className="flex justify-between"><span>고용보험 (0.9%)</span><span className="font-mono">{fmtKRW(payslipModalItem.ei)}</span></div>}
+                        <div className="flex justify-between"><span>소득세</span><span className="font-mono">{fmtKRW(payslipModalItem.incomeTax)}</span></div>
+                        <div className="flex justify-between"><span>지방소득세 (10%)</span><span className="font-mono">{fmtKRW(payslipModalItem.localTax)}</span></div>
+                        <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-rose-700">
+                          <span>공제 합계</span><span>{fmtKRW(payslipModalItem.totalDeduction)}</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
+                  <span className="text-sm font-black text-emerald-900">최종 차인지급액 (실지급액)</span>
                   <span className="text-xl font-black text-emerald-700 font-mono">{fmtKRW(payslipModalItem.netPay)}</span>
                 </div>
 
-                <div className="no-print flex justify-end gap-2">
-                  <button type="button" onClick={() => window.print()} className="px-4 py-2 rounded-xl bg-slate-900 text-white font-extrabold">
-                    🖨️ 명세서 인쇄 / PDF
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="px-4 py-2 rounded-xl bg-slate-900 text-white font-extrabold"
+                  >
+                    인쇄 / PDF 저장
                   </button>
-                  <button type="button" onClick={() => setPayslipModalItem(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setPayslipModalItem(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+                  >
                     닫기
                   </button>
                 </div>
@@ -6279,174 +6440,105 @@
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 G: 회원 및 계정 수정 모달 (대표자만 아이디/비번 수정, 일반직원은 본인 비번만 수정, 은행/계좌 제외) */}
+          {/* 모달 L: 근태 기록 수정 모달 (대표 · 담당 전용) */}
           {/* ==================================================================== */}
-          {editMemberModal && (
+          {editingAttendanceModal && isAdminOrCeo && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
               <form
-                onSubmit={handleSaveMemberEdit}
-                className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs"
+                onSubmit={handleSaveAttendanceEdit}
+                className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs"
               >
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <h3 className="text-base font-black text-slate-900">
-                    [{editMemberModal.name} {editMemberModal.position || ""}] 계정 정보 수정
+                    [{editingAttendanceModal.empName}] 근태 기록 수정
                   </h3>
-                  <button type="button" onClick={() => setEditMemberModal(null)} className="text-slate-400 font-black">✕</button>
+                  <button type="button" onClick={() => setEditingAttendanceModal(null)} className="text-slate-400 font-black">
+                    ✕
+                  </button>
                 </div>
-
                 <div className="grid grid-cols-2 gap-3">
-                  {isAdminOrCeo && (
-                    <>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">소속 사업자</label>
-                        <select
-                          disabled={!isCeo}
-                          value={editMemberModal.companyId}
-                          onChange={(e) => setEditMemberModal({ ...editMemberModal, companyId: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                        >
-                          <option value="ENT">㈜이앤티</option>
-                          <option value="SP">에스피정보통신</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">승인 상태</label>
-                        <select
-                          disabled={editMemberModal.role === "대표"}
-                          value={editMemberModal.status}
-                          onChange={(e) => setEditMemberModal({ ...editMemberModal, status: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                        >
-                          <option value="승인완료">승인완료</option>
-                          <option value="승인대기">승인대기</option>
-                          <option value="반려/정지">반려/정지</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">성명</label>
-                        <input
-                          type="text"
-                          value={editMemberModal.name}
-                          onChange={(e) => setEditMemberModal({ ...editMemberModal, name: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">직급</label>
-                        <select
-                          disabled={editMemberModal.role === "대표"}
-                          value={editMemberModal.position || "사원"}
-                          onChange={(e) => setEditMemberModal({ ...editMemberModal, position: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white disabled:bg-slate-100"
-                        >
-                          {POSITIONS.filter((p) => isCeo || p !== "대표이사").map((p) => (
-                            <option key={p} value={p}>{p}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">소속 부서</label>
-                        <select
-                          value={editMemberModal.department || "경영지원담당"}
-                          onChange={(e) => setEditMemberModal({ ...editMemberModal, department: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
-                        >
-                          {departments.map((d) => (
-                            <option key={d} value={d}>{d}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">권한</label>
-                        <select
-                          disabled={editMemberModal.role === "대표"}
-                          value={editMemberModal.role}
-                          onChange={(e) => setEditMemberModal({ ...editMemberModal, role: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                        >
-                          {ROLES.filter((r) => isCeo || r !== "대표").map((r) => (
-                            <option key={r} value={r}>{r}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </>
-                  )}
-
                   <div>
-                    <label className="block font-bold text-blue-700 mb-1">
-                      로그인 아이디 {isCeo ? "(대표 수정 가능)" : "(수정 불가)"}
-                    </label>
+                    <label className="block font-bold text-slate-600 mb-1">근무일자</label>
                     <input
-                      type="text"
-                      disabled={!isCeo}
-                      value={editMemberModal.loginId || ""}
-                      onChange={(e) => setEditMemberModal({ ...editMemberModal, loginId: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/30 font-mono font-bold disabled:bg-slate-100"
+                      type="date"
+                      value={editingAttendanceModal.date}
+                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-blue-700 mb-1">
-                      로그인 비밀번호 {isCeo || editMemberModal.id === currentUser.id ? "*" : "(본인만 수정 가능)"}
-                    </label>
+                    <label className="block font-bold text-slate-600 mb-1">GPS 위치 / 근무지</label>
                     <input
                       type="text"
-                      disabled={!isCeo && editMemberModal.id !== currentUser.id}
-                      value={isCeo || editMemberModal.id === currentUser.id ? editMemberModal.password || "" : "********"}
-                      onChange={(e) => setEditMemberModal({ ...editMemberModal, password: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/30 font-mono font-bold disabled:bg-slate-100"
+                      value={editingAttendanceModal.site}
+                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, site: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
                     />
                   </div>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button type="button" onClick={() => setEditMemberModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
-                    취소
-                  </button>
-                  <button type="submit" className="px-5 py-2 rounded-xl bg-slate-900 text-white font-extrabold">
-                    저장하기
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* ==================================================================== */}
-          {/* 모달 H: 계좌 수정 모달 */}
-          {/* ==================================================================== */}
-          {accountEditModal && (
-            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <form onSubmit={handleSaveAccountEdit} className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
-                <h3 className="text-base font-black text-slate-900">[{accountEditModal.name}] 급여 계좌 수정</h3>
-                <div className="space-y-3">
                   <div>
-                    <label className="block font-bold text-slate-600 mb-1">은행명</label>
-                    <select
-                      value={accountEditModal.bank}
-                      onChange={(e) => setAccountEditModal({ ...accountEditModal, bank: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
-                    >
-                      {BANK_LIST.map((b) => (
-                        <option key={b} value={b}>{b}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-600 mb-1">계좌번호</label>
+                    <label className="block font-bold text-slate-600 mb-1">출근 시각</label>
                     <input
                       type="text"
-                      required
-                      value={accountEditModal.account}
-                      onChange={(e) => setAccountEditModal({ ...accountEditModal, account: e.target.value })}
+                      value={editingAttendanceModal.clockIn}
+                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, clockIn: e.target.value })}
+                      placeholder="09:00"
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">퇴근 시각</label>
+                    <input
+                      type="text"
+                      value={editingAttendanceModal.clockOut}
+                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, clockOut: e.target.value })}
+                      placeholder="18:00"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">연장근무 (h)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={editingAttendanceModal.overtimeHours}
+                      onChange={(e) =>
+                        setEditingAttendanceModal({ ...editingAttendanceModal, overtimeHours: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">휴일/야간 (h)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={editingAttendanceModal.holidayHours}
+                      onChange={(e) =>
+                        setEditingAttendanceModal({ ...editingAttendanceModal, holidayHours: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block font-bold text-slate-600 mb-1">비고</label>
+                    <input
+                      type="text"
+                      value={editingAttendanceModal.note || ""}
+                      onChange={(e) => setEditingAttendanceModal({ ...editingAttendanceModal, note: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
                     />
                   </div>
                 </div>
                 <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setAccountEditModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setEditingAttendanceModal(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 font-bold"
+                  >
                     취소
                   </button>
                   <button type="submit" className="px-5 py-2 rounded-xl bg-blue-600 text-white font-extrabold">
-                    저장
+                    수정 저장
                   </button>
                 </div>
               </form>
@@ -6454,12 +6546,83 @@
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 I: 수기 정산 모달 */}
+          {/* 모달 M: 전자결재 승인 · 전결 · 추가상신 · 반려 코멘트 모달 */}
+          {/* ==================================================================== */}
+          {approvalActionModal && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-base font-black text-slate-900">
+                      결재 [{approvalActionModal.action}] 확인
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      [{approvalActionModal.doc.docNo}] {approvalActionModal.doc.title}
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setApprovalActionModal(null)} className="text-slate-400 font-black">
+                    ✕
+                  </button>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1.5">
+                    결재 코멘트 {approvalActionModal.action === "반려" && <span className="text-rose-600">* (필수)</span>}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={approvalCommentInput}
+                    onChange={(e) => setApprovalCommentInput(e.target.value)}
+                    placeholder={
+                      approvalActionModal.action === "반려"
+                        ? "반려 사유를 입력해 주세요."
+                        : "결재 의견을 입력하세요 (선택)"
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setApprovalActionModal(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 font-bold"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmApprovalAction}
+                    className={`px-5 py-2 rounded-xl text-white font-extrabold ${
+                      approvalActionModal.action === "반려" ? "bg-rose-600" : "bg-blue-600"
+                    }`}
+                  >
+                    {approvalActionModal.action} 확정
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================================================================== */}
+          {/* 모달 I: 수기 정산 작성 · 수정 모달 */}
           {/* ==================================================================== */}
           {manualModalOpen && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
               <form onSubmit={handleSaveManualPayroll} className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs">
-                <h3 className="text-base font-black text-slate-900">수기 정산 작성 ({payrollMonth}월)</h3>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900">
+                    {editingManualId ? `수기 정산 수정 (${manualForm.month}월)` : `수기 정산 작성 (${payrollMonth}월)`}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingManualId(null);
+                      setManualModalOpen(false);
+                    }}
+                    className="text-slate-400 font-black"
+                  >
+                    ✕
+                  </button>
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-600 mb-1">사업자</label>
@@ -6524,10 +6687,60 @@
                   </div>
                 </div>
                 <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setManualModalOpen(false)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingManualId(null);
+                      setManualModalOpen(false);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 font-bold"
+                  >
                     취소
                   </button>
                   <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-extrabold">
+                    {editingManualId ? "수정 저장" : "저장"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* ==================================================================== */}
+          {/* 모달 H: 계좌 수정 모달 */}
+          {/* ==================================================================== */}
+          {accountEditModal && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <form onSubmit={handleSaveAccountEdit} className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
+                <h3 className="text-base font-black text-slate-900">[{accountEditModal.name}] 급여 계좌 수정</h3>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">은행명</label>
+                    <select
+                      value={accountEditModal.bank}
+                      onChange={(e) => setAccountEditModal({ ...accountEditModal, bank: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      {BANK_LIST.map((b) => (
+                        <option key={b} value={b}>{b}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">계좌번호</label>
+                    <input
+                      type="text"
+                      required
+                      value={accountEditModal.account}
+                      onChange={(e) => setAccountEditModal({ ...accountEditModal, account: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setAccountEditModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                    취소
+                  </button>
+                  <button type="submit" className="px-5 py-2 rounded-xl bg-blue-600 text-white font-extrabold">
                     저장
                   </button>
                 </div>
@@ -6536,46 +6749,361 @@
           )}
 
           {/* ==================================================================== */}
-          {/* 모달 J: 급여/정산 서류 첨부 모달 */}
+          {/* 모달 D: 자재업체 정산 수정 모달 */}
           {/* ==================================================================== */}
-          {attachPayrollTarget && (
+          {editingVendorModal && (
             <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-black text-slate-900">[{attachPayrollTarget.name}] 정산 서류 관리</h3>
-                  <button type="button" onClick={() => setAttachPayrollTarget(null)} className="text-slate-400 font-black">✕</button>
-                </div>
-                <form onSubmit={handleSavePayrollAttachment} className="space-y-2">
-                  <input
-                    type="text"
-                    required
-                    value={payrollAttachForm.title}
-                    onChange={(e) => setPayrollAttachForm({ ...payrollAttachForm, title: e.target.value })}
-                    placeholder="서류 제목 입력"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                  <button type="submit" className="w-full py-2 rounded-xl bg-indigo-600 text-white font-extrabold">
-                    + 서류 등록
+              <form
+                onSubmit={handleSaveVendorEdit}
+                className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900">자재업체 정산 내역 수정</h3>
+                  <button type="button" onClick={() => setEditingVendorModal(null)} className="text-slate-400 font-black">
+                    ✕
                   </button>
-                </form>
-                <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {(payrollAttachments[attachPayrollTarget.id] || []).map((a) => (
-                    <div key={a.id} className="p-2.5 rounded-xl border border-slate-200 flex justify-between items-center">
-                      <span className="font-bold">{a.title}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">사업자</label>
+                    <select
+                      disabled={!isCeo}
+                      value={editingVendorModal.companyId}
+                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, companyId: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      <option value="ENT">㈜이앤티</option>
+                      <option value="SP">에스피정보통신</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">거래일자</label>
+                    <input
+                      type="date"
+                      value={editingVendorModal.date}
+                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, date: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">자재업체</label>
+                    <select
+                      value={editingVendorModal.vendorName}
+                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, vendorName: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      {MATERIAL_VENDORS.map((v) => (
+                        <option key={v} value={v}>{v}</option>
+                      ))}
+                      <option value="직접입력">직접입력</option>
+                    </select>
+                    {editingVendorModal.vendorName === "직접입력" && (
+                      <input
+                        type="text"
+                        placeholder="업체명 직접 입력"
+                        value={editingVendorModal.customVendor || ""}
+                        onChange={(e) => setEditingVendorModal({ ...editingVendorModal, customVendor: e.target.value })}
+                        className="w-full mt-2 px-3 py-2 rounded-xl border border-violet-300"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">세금계산서 상태</label>
+                    <select
+                      value={editingVendorModal.taxInvoice || "미발행"}
+                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, taxInvoice: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      <option value="발행완료">발행완료</option>
+                      <option value="미발행">미발행</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">지급 상태</label>
+                    <select
+                      value={editingVendorModal.payStatus || "미지급"}
+                      onChange={(e) => setEditingVendorModal({ ...editingVendorModal, payStatus: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      <option value="미지급">미지급</option>
+                      <option value="지급완료">지급완료</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-slate-800">품목 · 규격 · 수량 · 단가</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingVendorModal((prev) => ({
+                          ...prev,
+                          items: [...(prev.items || []), { name: "", spec: "", qty: 1, unitPrice: 0 }],
+                        }))
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-violet-600 text-white font-bold"
+                    >
+                      + 품목 추가
+                    </button>
+                  </div>
+                  {(editingVendorModal.items || []).map((it, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        placeholder="품목명"
+                        value={it.name}
+                        onChange={(e) =>
+                          setEditingVendorModal((prev) => ({
+                            ...prev,
+                            items: prev.items.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)),
+                          }))
+                        }
+                        className="col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="규격"
+                        value={it.spec || ""}
+                        onChange={(e) =>
+                          setEditingVendorModal((prev) => ({
+                            ...prev,
+                            items: prev.items.map((r, i) => (i === idx ? { ...r, spec: e.target.value } : r)),
+                          }))
+                        }
+                        className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white"
+                      />
+                      <input
+                        type="number"
+                        placeholder="수량"
+                        value={it.qty}
+                        onChange={(e) =>
+                          setEditingVendorModal((prev) => ({
+                            ...prev,
+                            items: prev.items.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)),
+                          }))
+                        }
+                        className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                      />
+                      <input
+                        type="number"
+                        placeholder="단가"
+                        value={it.unitPrice}
+                        onChange={(e) =>
+                          setEditingVendorModal((prev) => ({
+                            ...prev,
+                            items: prev.items.map((r, i) => (i === idx ? { ...r, unitPrice: e.target.value } : r)),
+                          }))
+                        }
+                        className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                      />
                       <button
                         type="button"
                         onClick={() =>
-                          setPayrollAttachments((prev) => ({
+                          setEditingVendorModal((prev) => ({
                             ...prev,
-                            [attachPayrollTarget.id]: (prev[attachPayrollTarget.id] || []).filter((x) => x.id !== a.id),
+                            items: prev.items.length > 1 ? prev.items.filter((_, i) => i !== idx) : prev.items,
                           }))
                         }
-                        className="text-rose-600 font-bold"
+                        className="col-span-1 py-1.5 rounded-lg bg-rose-50 text-rose-600 font-bold"
                       >
-                        삭제
+                        ✕
                       </button>
                     </div>
                   ))}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setEditingVendorModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                    취소
+                  </button>
+                  <button type="submit" className="px-5 py-2 rounded-xl bg-violet-600 text-white font-extrabold">
+                    수정 저장
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* ==================================================================== */}
+          {/* 모달 N: 관리자 설정 회원 정보 수정 모달 */}
+          {/* ==================================================================== */}
+          {editMemberModal && isAdminOrCeo && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <form
+                onSubmit={handleSaveMemberEdit}
+                className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900">[{editMemberModal.name}] 회원 정보 수정</h3>
+                  <button type="button" onClick={() => setEditMemberModal(null)} className="text-slate-400 font-black">
+                    ✕
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">소속 사업자</label>
+                    <select
+                      disabled={!isCeo}
+                      value={editMemberModal.companyId}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, companyId: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      <option value="ENT">㈜이앤티</option>
+                      <option value="SP">에스피정보통신</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">승인 상태</label>
+                    <select
+                      value={editMemberModal.status}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, status: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      <option value="승인완료">승인완료</option>
+                      <option value="승인대기">승인대기</option>
+                      <option value="반려/정지">반려/정지</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">성명</label>
+                    <input
+                      type="text"
+                      value={editMemberModal.name}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, name: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">소속 부서</label>
+                    <select
+                      value={editMemberModal.department || "경영지원담당"}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, department: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      {departments.map((d) => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">직급</label>
+                    <select
+                      value={editMemberModal.position || "사원"}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, position: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      {POSITIONS.filter((p) => isCeo || editMemberModal.companyId === "SP" || (p !== "대표이사" && p !== "대표")).map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">권한</label>
+                    <select
+                      disabled={editMemberModal.role === "대표" && editMemberModal.companyId !== "SP"}
+                      value={editMemberModal.role}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, role: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      {ROLES.filter((r) => isCeo || editMemberModal.companyId === "SP" || r !== "대표").map((r) => (
+                        <option key={r} value={r}>{r === "대표" && editMemberModal.companyId === "SP" ? "대표자" : r}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">권한</label>
+                    <select
+                      disabled={editMemberModal.role === "대표"}
+                      value={editMemberModal.role}
+                      onChange={(e) => setEditMemberModal({ ...editMemberModal, role: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    >
+                      {ROLES.filter((r) => isCeo || r !== "대표").map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {isCeo && (
+                    <>
+                      <div>
+                        <label className="block font-bold text-blue-700 mb-1">로그인 아이디</label>
+                        <input
+                          type="text"
+                          value={editMemberModal.loginId || ""}
+                          onChange={(e) => setEditMemberModal({ ...editMemberModal, loginId: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-blue-200 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-blue-700 mb-1">로그인 비밀번호</label>
+                        <input
+                          type="text"
+                          value={editMemberModal.password || ""}
+                          onChange={(e) => setEditMemberModal({ ...editMemberModal, password: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-blue-200 font-mono"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setEditMemberModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                    취소
+                  </button>
+                  <button type="submit" className="px-5 py-2 rounded-xl bg-slate-900 text-white font-extrabold">
+                    수정 저장
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* ==================================================================== */}
+          {/* 모달 O: 전자결재 사인 등록 패드 모달 */}
+          {/* ==================================================================== */}
+          {signatureModalEmp && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900">
+                    [{signatureModalEmp.name}] 전자결재 서명(사인) 등록
+                  </h3>
+                  <button type="button" onClick={() => setSignatureModalEmp(null)} className="text-slate-400 font-black">
+                    ✕
+                  </button>
+                </div>
+                <canvas
+                  ref={sigCanvasRef}
+                  width={360}
+                  height={150}
+                  onMouseDown={startSigDraw}
+                  onMouseMove={moveSigDraw}
+                  onMouseUp={endSigDraw}
+                  onMouseLeave={endSigDraw}
+                  onTouchStart={startSigDraw}
+                  onTouchMove={moveSigDraw}
+                  onTouchEnd={endSigDraw}
+                  className="w-full h-36 border-2 border-dashed border-slate-300 rounded-2xl bg-slate-50 touch-none cursor-crosshair"
+                />
+                <div className="flex justify-between gap-2">
+                  <button type="button" onClick={clearSigCanvas} className="px-3.5 py-2 rounded-xl border border-slate-200 font-bold">
+                    지우기
+                  </button>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setSignatureModalEmp(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-bold">
+                      취소
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sigCanvasRef.current) {
+                          handleSaveSignatureData(sigCanvasRef.current.toDataURL("image/png"));
+                        }
+                      }}
+                      className="px-5 py-2 rounded-xl bg-indigo-600 text-white font-extrabold"
+                    >
+                      사인 저장
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -6648,7 +7176,15 @@
                     <label className="block font-bold text-slate-600 mb-1">소속 사업자</label>
                     <select
                       value={signupForm.companyId}
-                      onChange={(e) => setSignupForm({ ...signupForm, companyId: e.target.value })}
+                      onChange={(e) => {
+                        const nextComp = e.target.value;
+                        setSignupForm({
+                          ...signupForm,
+                          companyId: nextComp,
+                          role: nextComp !== "SP" && signupForm.role === "대표" ? "현장" : signupForm.role,
+                          position: nextComp !== "SP" && signupForm.position === "대표" ? "사원" : signupForm.position,
+                        });
+                      }}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
                     >
                       <option value="ENT">㈜이앤티</option>
@@ -6662,6 +7198,7 @@
                       onChange={(e) => setSignupForm({ ...signupForm, role: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
                     >
+                      {signupForm.companyId === "SP" && <option value="대표">대표자</option>}
                       <option value="담당">담당</option>
                       <option value="내근">내근</option>
                       <option value="현장">현장</option>
@@ -6688,7 +7225,7 @@
                       onChange={(e) => setSignupForm({ ...signupForm, position: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
                     >
-                      {POSITIONS.filter((p) => p !== "대표이사").map((p) => (
+                      {POSITIONS.filter((p) => p !== "대표이사" && (signupForm.companyId === "SP" || p !== "대표")).map((p) => (
                         <option key={p} value={p}>{p}</option>
                       ))}
                     </select>
