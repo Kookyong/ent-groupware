@@ -2,7 +2,12 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="ENT 그룹웨어" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#ffffff" />
   <title>ENT 그룹웨어 · 스마트 워크스페이스</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -42,10 +47,32 @@
     };
   </script>
   <style>
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+      -webkit-text-size-adjust: 100%;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: none;
+    }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
     }
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    /* iOS Safari 입력 포커스 시 강제 화면 확대 방지 */
+    @media screen and (max-width: 768px) {
+      input, select, textarea {
+        font-size: 16px !important;
+      }
+    }
+    .safe-top {
+      padding-top: env(safe-area-inset-top, 0px);
+    }
+    .safe-bottom {
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+    }
+    .overflow-x-auto {
+      -webkit-overflow-scrolling: touch;
+    }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 9999px; }
     ::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
@@ -55,7 +82,7 @@
     }
   </style>
 </head>
-<body class="bg-[#F5F7FB] text-slate-800 antialiased">
+<body class="bg-[#F5F7FB] text-slate-800 antialiased overflow-x-hidden">
   <div id="root"></div>
 
   <script type="text/babel">
@@ -1667,11 +1694,16 @@
       const [hrUploadCategory, setHrUploadCategory] = useState(HR_DOC_CATEGORIES[0]);
       const [hrUploadMemo, setHrUploadMemo] = useState("");
       const hrFileInputRef = useRef(null);
+      const hrEditingDirtyRef = useRef(false);
 
       useEffect(() => {
-        const target = employees.find((e) => e.id === selectedHrEmpId);
+        const target = employees.find((e) => e.id === selectedHrEmpId) || employees[0];
         if (!target) return;
+        if (target.id !== selectedHrEmpId) {
+          setSelectedHrEmpId(target.id);
+        }
         const calc = calculatePayrollItem(target, attendance);
+        hrEditingDirtyRef.current = false;
         setHrPayrollForm({
           payType: target.payType || "근로소득",
           bank: target.bank && target.bank !== "-" ? target.bank : "기업은행",
@@ -1693,6 +1725,7 @@
       }, [selectedHrEmpId, employees, attendance]);
 
       const handleHrPayrollFieldChange = (field, value, emp) => {
+        hrEditingDirtyRef.current = true;
         setHrPayrollForm((prev) => {
           const next = { ...prev, [field]: value };
           if (
@@ -1768,7 +1801,14 @@
             : item
         );
 
+        isRemoteSyncingRef.current = true;
+        hrEditingDirtyRef.current = false;
         setEmployees(updatedEmployees);
+
+        try {
+          const curLocal = loadLocalState() || {};
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...curLocal, employees: updatedEmployees }));
+        } catch {}
 
         const fb = window.__ENT_CLOUD__;
         if (fb && fb.db && cloudUser) {
@@ -1777,7 +1817,17 @@
             sharedDocRef,
             { employees: updatedEmployees, updatedAt: new Date().toISOString() },
             { merge: true }
-          ).catch(() => {});
+          )
+            .catch(() => {})
+            .finally(() => {
+              setTimeout(() => {
+                isRemoteSyncingRef.current = false;
+              }, 600);
+            });
+        } else {
+          setTimeout(() => {
+            isRemoteSyncingRef.current = false;
+          }, 300);
         }
 
         showToast(`[${emp.name}] 급여 · 계좌 · 4대보험 수정 내용이 급여·정산 및 모바일에 즉시 반영되었습니다.`);
@@ -2803,15 +2853,16 @@
       // 13. 로그인 후 메인 그룹웨어 렌더링
       // ============================================================================
       return (
-        <div className="min-h-screen bg-[#F5F7FB] text-slate-800 flex flex-col antialiased">
-          {/* 상단 글로벌 헤더 */}
-          <header className="no-print sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 flex items-center">
-            <div className="max-w-[1480px] w-full mx-auto flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
+        <div className="min-h-[100dvh] bg-[#F5F7FB] text-slate-800 flex flex-col antialiased overflow-x-hidden">
+          {/* 상단 글로벌 헤더 (iOS 노치 Safe Area 대응) */}
+          <header className="no-print sticky top-0 z-30 safe-top bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-3 sm:px-6 flex items-center">
+            <div className="max-w-[1480px] w-full h-14 sm:h-16 mx-auto flex items-center justify-between gap-2 sm:gap-3">
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen((p) => !p)}
-                  className="lg:hidden px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-black text-xs"
+                  aria-label="전체 메뉴 열기"
+                  className="lg:hidden min-w-[40px] min-h-[40px] px-2.5 py-2 rounded-xl border border-slate-200 bg-white active:bg-slate-100 text-slate-700 font-black text-sm flex items-center justify-center shrink-0"
                 >
                   {mobileMenuOpen ? "✕" : "☰"}
                 </button>
@@ -2827,7 +2878,7 @@
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="font-extrabold text-slate-900 text-sm sm:text-base truncate">ENT 그룹웨어</span>
-                    <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-600 text-[10px] font-extrabold border border-blue-100">
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-600 text-[10px] font-extrabold border border-blue-100 shrink-0">
                       PRO
                     </span>
                   </div>
@@ -2837,7 +2888,7 @@
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {isCeo ? (
                   <div className="hidden md:flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80 text-xs font-bold">
                     <button
@@ -2863,10 +2914,12 @@
                     </button>
                   </div>
                 ) : (
-                  <CompanyBadge companyId="ENT" />
+                  <div className="hidden xs:block sm:block">
+                    <CompanyBadge companyId="ENT" />
+                  </div>
                 )}
 
-                <div className="flex items-center gap-2 bg-white border border-slate-200 px-3 py-1.5 rounded-xl shadow-sm">
+                <div className="flex items-center gap-1.5 sm:gap-2 bg-white border border-slate-200 px-2.5 sm:px-3 py-1.5 rounded-xl shadow-sm max-w-[140px] sm:max-w-none">
                   {currentUser.avatarData ? (
                     <img
                       src={currentUser.avatarData}
@@ -2874,11 +2927,11 @@
                       className="w-6 h-6 rounded-lg object-cover border border-slate-200 shrink-0"
                     />
                   ) : (
-                    <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-amber-400 to-orange-500 text-white text-[11px] font-black flex items-center justify-center">
+                    <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-amber-400 to-orange-500 text-white text-[11px] font-black flex items-center justify-center shrink-0">
                       {currentUser.name.slice(0, 1)}
                     </div>
                   )}
-                  <span className="text-xs font-extrabold text-slate-800">
+                  <span className="text-[11px] sm:text-xs font-extrabold text-slate-800 truncate">
                     {currentUser.name} {currentUser.position || currentRole}
                   </span>
                 </div>
@@ -2886,13 +2939,42 @@
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-xs font-extrabold"
+                  className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 bg-white active:bg-rose-50 hover:bg-rose-50 hover:text-rose-600 text-slate-600 text-[11px] sm:text-xs font-extrabold shrink-0"
                 >
                   로그아웃
                 </button>
               </div>
             </div>
           </header>
+
+          {/* 모바일 전용 사업자 빠른 전환 바 (대표자 로그인 시) */}
+          {isCeo && (
+            <div className="no-print md:hidden bg-white border-b border-slate-200/80 px-3 py-2">
+              <div className="grid grid-cols-3 w-full bg-slate-100 p-1 rounded-xl border border-slate-200/80 text-[11px] font-extrabold">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCompany("ALL")}
+                  className={`py-1.5 rounded-lg transition ${selectedCompany === "ALL" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
+                >
+                  전체 분리
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCompany("ENT")}
+                  className={`py-1.5 rounded-lg transition ${selectedCompany === "ENT" ? "bg-blue-600 text-white shadow-sm" : "text-slate-500"}`}
+                >
+                  ㈜이앤티
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCompany("SP")}
+                  className={`py-1.5 rounded-lg transition ${selectedCompany === "SP" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-500"}`}
+                >
+                  에스피정보통신
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex-1 max-w-[1480px] w-full mx-auto flex">
             {/* 좌측 사이드바 */}
@@ -3021,7 +3103,7 @@
             </aside>
 
             {/* 메인 컨텐츠 */}
-            <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-12">
+            <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-28 lg:pb-12">
               <div className="max-w-[1200px] mx-auto space-y-6">
                 {/* ============================================================ */}
                 {/* TAB 1: 대시보드 */}
@@ -4532,13 +4614,14 @@
                         <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-2 max-h-[680px] overflow-y-auto">
                           {filteredEmployees.map((emp) => {
                             const selected = activeEmp?.id === emp.id;
+                            const empPay = calculatePayrollItem(emp, attendance, payrollMonth);
                             return (
                               <button
                                 key={emp.id}
                                 type="button"
                                 onClick={() => setSelectedHrEmpId(emp.id)}
                                 className={`w-full p-3.5 rounded-2xl border text-left transition ${
-                                  selected ? "bg-blue-50/80 border-blue-400" : "bg-white border-slate-200/80"
+                                  selected ? "bg-blue-50/80 border-blue-400 shadow-sm" : "bg-white border-slate-200/80"
                                 }`}
                               >
                                 <div className="flex items-center justify-between">
@@ -4548,7 +4631,7 @@
                                   <span className="text-[11px] font-bold text-indigo-600">{emp.department || "경영지원담당"}</span>
                                 </div>
                                 <div className="text-[11px] text-slate-500 mt-1">
-                                  {emp.companyId === "SP" ? "에스피정보통신" : "㈜이앤티"} · 입사 {emp.joinDate} · {emp.payType}
+                                  {emp.companyId === "SP" ? "에스피정보통신" : "㈜이앤티"} · {emp.payType} · 지급총액 <strong className="font-mono text-slate-800">{fmtKRW(empPay.grossPay)}</strong>
                                 </div>
                               </button>
                             );
@@ -4780,21 +4863,62 @@
                                 </div>
                               )}
 
-                              <div className="flex flex-wrap items-center justify-end gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSelectTab("payroll")}
-                                  className="px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-extrabold"
-                                >
-                                  급여 · 정산 명세서 바로 확인 →
-                                </button>
-                                <button
-                                  type="submit"
-                                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
-                                >
-                                  수정 저장 (급여 · 계좌 반영)
-                                </button>
-                              </div>
+                              {(() => {
+                                const livePreview = calculatePayrollItem(
+                                  {
+                                    ...activeEmp,
+                                    payType: hrPayrollForm.payType,
+                                    basePay:
+                                      hrPayrollForm.payType === "일용근로"
+                                        ? (Number(hrPayrollForm.dailyRate) || 0) * (Number(hrPayrollForm.workDays) || 0)
+                                        : Number(hrPayrollForm.basePay) || 0,
+                                    mealAllowance: Number(hrPayrollForm.mealAllowance) || 0,
+                                    positionAllowance: Number(hrPayrollForm.positionAllowance) || 0,
+                                    carAllowance: Number(hrPayrollForm.carAllowance) || 0,
+                                    fixedOvertimeAllowance: Number(hrPayrollForm.fixedOvertimeAllowance) || 0,
+                                    incentive: Number(hrPayrollForm.incentive) || 0,
+                                    dailyRate: Number(hrPayrollForm.dailyRate) || 0,
+                                    workDays: Number(hrPayrollForm.workDays) || 0,
+                                    useCustomInsurance: Boolean(hrPayrollForm.useCustomInsurance),
+                                    customNp: Number(hrPayrollForm.np) || 0,
+                                    customHi: Number(hrPayrollForm.hi) || 0,
+                                    customLtc: Number(hrPayrollForm.ltc) || 0,
+                                    customEi: Number(hrPayrollForm.ei) || 0,
+                                  },
+                                  attendance,
+                                  payrollMonth
+                                );
+                                return (
+                                  <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="flex flex-wrap gap-4">
+                                      <span>
+                                        지급총액: <strong className="font-mono text-slate-900">{fmtKRW(livePreview.grossPay)}</strong>
+                                      </span>
+                                      <span>
+                                        공제합계: <strong className="font-mono text-rose-600">-{fmtKRW(livePreview.totalDeduction)}</strong>
+                                      </span>
+                                      <span>
+                                        예상 실지급액: <strong className="font-mono text-emerald-700 text-sm">{fmtKRW(livePreview.netPay)}</strong>
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectTab("payroll")}
+                                        className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 font-extrabold"
+                                      >
+                                        급여 · 정산 명세서 확인 →
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
+                                      >
+                                        수정 저장 (급여 · 계좌 반영)
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </form>
 
                             {/* 인사 서류 첨부/다운로드 */}
@@ -6040,25 +6164,42 @@
             </main>
           </div>
 
-          {/* 모바일 하단 빠른 탭 바 */}
-          <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 py-1.5 flex justify-around">
+          {/* 모바일 하단 빠른 탭 바 (Android 제스처 바 · iOS 홈 인디케이터 Safe Area 대응) */}
+          <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 safe-bottom bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1.5 flex items-center justify-around shadow-[0_-4px_20px_rgba(15,23,42,0.05)]">
             {menuItems
               .filter((m) => ["dashboard", "attendance", "approval", "cards", "payroll"].includes(m.id))
               .map((item) => {
                 const active = activeTab === item.id;
+                const shortLabel =
+                  item.id === "dashboard"
+                    ? "홈"
+                    : item.id === "attendance"
+                    ? "근태"
+                    : item.id === "approval"
+                    ? "결재"
+                    : item.id === "cards"
+                    ? "카드"
+                    : "급여·정산";
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectTab(item.id)}
-                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${
-                      active ? "bg-blue-600 text-white" : "text-slate-500"
+                    className={`min-h-[42px] flex-1 mx-0.5 py-1.5 rounded-xl text-[11px] font-extrabold transition ${
+                      active ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 active:bg-slate-100"
                     }`}
                   >
-                    {item.id === "payroll" ? "급여·정산" : item.label.split(" ")[0]}
+                    {shortLabel}
                   </button>
                 );
               })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="min-h-[42px] flex-1 mx-0.5 py-1.5 rounded-xl text-[11px] font-extrabold text-slate-600 active:bg-slate-100"
+            >
+              전체메뉴
+            </button>
           </nav>
 
           {/* ==================================================================== */}
@@ -7399,10 +7540,10 @@
             </div>
           )}
 
-          {/* 토스트 알림 */}
+          {/* 토스트 알림 (모바일 하단 탭 바 위로 표시) */}
           {toast && (
             <div
-              className={`no-print fixed bottom-6 right-4 z-50 px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold text-white ${
+              className={`no-print fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-4 z-50 px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold text-white text-center sm:text-left ${
                 toast.type === "error" ? "bg-rose-600 border-rose-500" : "bg-slate-900 border-slate-700"
               }`}
             >
