@@ -1274,6 +1274,66 @@
         return isAdminOrCeo || doc.drafterId === currentUser.id;
       };
 
+      const canViewApprovalDoc = (doc) => {
+        if (!isVisibleCompany(doc.companyId)) return false;
+        if (isCeo) return true;
+        if (doc.drafterId === currentUser.id) return true;
+        if (Array.isArray(doc.approverIds) && doc.approverIds.includes(currentUser.id)) return true;
+        if (Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id)) return true;
+        if (currentRole === "담당" && (doc.status === "담당대기" || doc.damdangDecision?.empId === currentUser.id)) {
+          return true;
+        }
+        return false;
+      };
+
+      const handleConfirmReferenceDoc = (doc) => {
+        if (!doc) return;
+        const isRefUser = Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id);
+        if (!isRefUser) return;
+        const existing = doc.refConfirmations?.[currentUser.id];
+        if (existing?.confirmed) return;
+        const atLabel = `${todayStr} ${nowTime.toTimeString().slice(0, 5)}`;
+        const updatedConfirm = {
+          confirmed: true,
+          empId: currentUser.id,
+          name: currentUser.name,
+          position: currentUser.position || currentRole,
+          at: atLabel,
+        };
+        setApprovals((prev) =>
+          prev.map((d) =>
+            d.id === doc.id
+              ? {
+                  ...d,
+                  refConfirmations: {
+                    ...(d.refConfirmations || {}),
+                    [currentUser.id]: updatedConfirm,
+                  },
+                }
+              : d
+          )
+        );
+        setViewApprovalDoc((prev) =>
+          prev && prev.id === doc.id
+            ? {
+                ...prev,
+                refConfirmations: {
+                  ...(prev.refConfirmations || {}),
+                  [currentUser.id]: updatedConfirm,
+                },
+              }
+            : prev
+        );
+        showToast(`[${doc.docNo}] 참조 확인이 기록되었습니다.`);
+      };
+
+      const handleOpenApprovalDoc = (doc) => {
+        setViewApprovalDoc(doc);
+        if (Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id)) {
+          handleConfirmReferenceDoc(doc);
+        }
+      };
+
       const VENDOR_LINKABLE_DOC_TYPES = ["자재발주서", "자재구매품의서", "계약/견적 품의서"];
 
       const buildVendorSettlementFromDoc = (doc, existingRow = null) => {
@@ -1552,6 +1612,7 @@
           amount,
           approverIds: selectedApproverIds,
           referenceIds: selectedRefIds,
+          refConfirmations: {},
           drafterComment: newDocDrafterComment.trim(),
           damdangDecision: null,
           ceoDecision: isImmediateCeoApprove
@@ -2935,12 +2996,12 @@
       const pendingApprovalBadgeCount = useMemo(
         () =>
           approvals.filter((d) => {
-            if (!isVisibleCompany(d.companyId)) return false;
+            if (!canViewApprovalDoc(d)) return false;
             if (isCeo) return d.status === "대표대기" || d.status === "담당대기";
             if (currentRole === "담당") return d.status === "담당대기";
             return false;
           }).length,
-        [approvals, isCeo, currentRole, visibleCompanies]
+        [approvals, isCeo, currentRole, currentUser.id, visibleCompanies]
       );
 
       const pendingSignupCount = useMemo(
@@ -3585,7 +3646,7 @@
                         <div className="text-lg font-black text-amber-600 mt-1.5">
                           {
                             approvals.filter(
-                              (d) => isVisibleCompany(d.companyId) && d.status !== "최종승인" && d.status !== "반려"
+                              (d) => canViewApprovalDoc(d) && d.status !== "최종승인" && d.status !== "반려"
                             ).length
                           }
                           건
@@ -3667,19 +3728,25 @@
                             전체보기
                           </button>
                         </div>
-                        {approvals.filter((d) => isVisibleCompany(d.companyId)).length === 0 ? (
+                        {approvals.filter((d) => canViewApprovalDoc(d)).length === 0 ? (
                           <div className="py-8 text-center text-slate-400">등록된 결재 문서가 없습니다.</div>
                         ) : (
                           <div className="divide-y divide-slate-100">
                             {approvals
-                              .filter((d) => isVisibleCompany(d.companyId))
+                              .filter((d) => canViewApprovalDoc(d))
                               .slice(0, 4)
                               .map((doc) => (
                                 <div key={doc.id} className="py-2.5 flex items-center justify-between gap-2">
                                   <div className="min-w-0">
                                     <div className="flex items-center gap-1.5">
                                       <CompanyBadge companyId={doc.companyId} />
-                                      <span className="font-extrabold text-slate-800 truncate">{doc.title}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenApprovalDoc(doc)}
+                                        className="font-extrabold text-slate-800 hover:text-blue-600 hover:underline truncate text-left"
+                                      >
+                                        {doc.title}
+                                      </button>
                                     </div>
                                     <div className="text-[11px] text-slate-400 mt-0.5">
                                       {doc.docNo} · 기안: {doc.drafterName} {doc.drafterPosition || ""} · {doc.date}
@@ -3974,7 +4041,7 @@
                               approvalSubTab === "list" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
                             }`}
                           >
-                            결재 문서함 ({approvals.filter((d) => isVisibleCompany(d.companyId)).length})
+                            결재 문서함 ({approvals.filter((d) => canViewApprovalDoc(d)).length})
                           </button>
                           <button
                             type="button"
@@ -4404,13 +4471,13 @@
                       </form>
                     ) : (
                       <div className="space-y-4 text-xs">
-                        {approvals.filter((d) => isVisibleCompany(d.companyId)).length === 0 ? (
+                        {approvals.filter((d) => canViewApprovalDoc(d)).length === 0 ? (
                           <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-slate-400">
-                            등록된 전자결재 문서가 없습니다.
+                            열람 가능한 전자결재 문서가 없습니다.
                           </div>
                         ) : (
                           approvals
-                            .filter((d) => isVisibleCompany(d.companyId))
+                            .filter((d) => canViewApprovalDoc(d))
                             .map((doc) => {
                               const drafterEmp = employees.find((e) => e.id === doc.drafterId);
                               const damdangEmp = doc.damdangDecision
@@ -4419,6 +4486,9 @@
                               const ceoEmp = doc.ceoDecision
                                 ? employees.find((e) => e.id === doc.ceoDecision.empId)
                                 : null;
+
+                              const isMyReference = Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id);
+                              const myRefConfirmed = Boolean(doc.refConfirmations?.[currentUser.id]);
 
                               const canDamdangAct = currentRole === "담당" && doc.status === "담당대기";
                               const canDamdangEscalateToCeo =
@@ -4460,7 +4530,7 @@
                                       </div>
                                       <button
                                         type="button"
-                                        onClick={() => setViewApprovalDoc(doc)}
+                                        onClick={() => handleOpenApprovalDoc(doc)}
                                         title="클릭하여 결재 문서 본문 보기"
                                         className="block text-left text-base font-black text-slate-900 hover:text-blue-600 hover:underline pt-1 transition cursor-pointer"
                                       >
@@ -4472,20 +4542,54 @@
                                         <span className="ml-2 text-blue-600 font-bold">(제목 클릭 시 본문 확인)</span>
                                       </div>
                                       {Array.isArray(doc.referenceIds) && doc.referenceIds.length > 0 && (
-                                        <div className="text-[11px] text-sky-700 font-bold pt-0.5">
-                                          참조(CC):{" "}
-                                          {doc.referenceIds
-                                            .map((rid) => {
-                                              const rEmp = employees.find((e) => e.id === rid);
-                                              return rEmp ? `${rEmp.name} ${rEmp.position || rEmp.role}` : "";
-                                            })
-                                            .filter(Boolean)
-                                            .join(", ")}
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-sky-700 font-bold pt-0.5">
+                                          <span>참조(CC):</span>
+                                          {doc.referenceIds.map((rid) => {
+                                            const rEmp = employees.find((e) => e.id === rid);
+                                            if (!rEmp) return null;
+                                            const isConfirmed = Boolean(doc.refConfirmations?.[rid]?.confirmed);
+                                            return (
+                                              <span
+                                                key={rid}
+                                                className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${
+                                                  isConfirmed
+                                                    ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                                                    : "bg-sky-50 border-sky-200 text-sky-700"
+                                                }`}
+                                              >
+                                                {rEmp.name} {rEmp.position || rEmp.role} · {isConfirmed ? "✓ 참조확인" : "미확인"}
+                                              </span>
+                                            );
+                                          })}
+                                          {doc.referenceIds.includes(currentUser.id) &&
+                                            !doc.refConfirmations?.[currentUser.id]?.confirmed && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleConfirmReferenceDoc(doc)}
+                                                className="px-2.5 py-0.5 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-extrabold"
+                                              >
+                                                ✓ 참조 확인 체크
+                                              </button>
+                                            )}
                                         </div>
                                       )}
                                     </div>
 
                                     <div className="flex flex-wrap gap-1.5">
+                                      {isMyReference && (
+                                        <button
+                                          type="button"
+                                          disabled={myRefConfirmed}
+                                          onClick={() => handleConfirmReferenceDoc(doc)}
+                                          className={`px-3 py-1.5 rounded-xl font-extrabold border ${
+                                            myRefConfirmed
+                                              ? "bg-emerald-50 border-emerald-200 text-emerald-700 cursor-default"
+                                              : "bg-sky-600 hover:bg-sky-700 border-sky-600 text-white"
+                                          }`}
+                                        >
+                                          {myRefConfirmed ? "✓ 참조 확인완료" : "✓ 참조 확인 체크"}
+                                        </button>
+                                      )}
                                       {canDamdangAct && (
                                         <>
                                           <button
@@ -7101,23 +7205,61 @@
                         <div className="font-mono font-black text-blue-700 mt-0.5">{fmtKRW(viewApprovalDoc.amount)}</div>
                       </div>
                     )}
-                    {Array.isArray(viewApprovalDoc.referenceIds) && viewApprovalDoc.referenceIds.length > 0 && (
-                      <div className="col-span-2 sm:col-span-3">
-                        <div className="text-slate-400">결재 참조 (CC · ㈜이앤티)</div>
-                        <div className="font-bold text-sky-700 mt-0.5">
-                          {viewApprovalDoc.referenceIds
-                            .map((rid) => {
-                              const rEmp = employees.find((e) => e.id === rid);
-                              return rEmp
-                                ? `${rEmp.name} ${rEmp.position || rEmp.role}(${rEmp.department || "경영지원담당"})`
-                                : "";
-                            })
-                            .filter(Boolean)
-                            .join(", ")}
-                        </div>
-                      </div>
-                    )}
                   </div>
+
+                  {Array.isArray(viewApprovalDoc.referenceIds) && viewApprovalDoc.referenceIds.length > 0 && (
+                    <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-sky-950">
+                          결재 참조(CC) 확인란 ({viewApprovalDoc.referenceIds.filter((rid) => viewApprovalDoc.refConfirmations?.[rid]?.confirmed).length} / {viewApprovalDoc.referenceIds.length}명 확인)
+                        </span>
+                        {viewApprovalDoc.referenceIds.includes(currentUser.id) &&
+                          !viewApprovalDoc.refConfirmations?.[currentUser.id]?.confirmed && (
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmReferenceDoc(viewApprovalDoc)}
+                              className="px-3 py-1 rounded-lg bg-sky-600 text-white font-extrabold text-[11px]"
+                            >
+                              ✓ 참조 확인 체크
+                            </button>
+                          )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {viewApprovalDoc.referenceIds.map((rid) => {
+                          const rEmp = employees.find((e) => e.id === rid);
+                          if (!rEmp) return null;
+                          const conf = viewApprovalDoc.refConfirmations?.[rid];
+                          return (
+                            <div
+                              key={rid}
+                              className="w-24 border border-sky-300 rounded-xl overflow-hidden text-center text-[10px] bg-white"
+                            >
+                              <div className="bg-sky-100/80 py-1 font-bold text-sky-900 border-b border-sky-200 truncate px-1">
+                                참조 · {rEmp.position || rEmp.role}
+                              </div>
+                              <div className="h-12 flex flex-col items-center justify-center p-1">
+                                {conf?.confirmed ? (
+                                  <>
+                                    {rEmp.signatureData ? (
+                                      <img src={rEmp.signatureData} alt="참조사인" className="max-h-7 object-contain" />
+                                    ) : (
+                                      <span className="font-black text-emerald-700">{rEmp.name}</span>
+                                    )}
+                                    <span className="text-[9px] font-bold text-emerald-600">확인 {conf.at.slice(5)}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="font-bold text-slate-500">{rEmp.name}</span>
+                                    <span className="text-[9px] text-slate-300">미확인</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {items.length > 0 && (
                     <div className="overflow-x-auto border border-slate-200 rounded-2xl">
