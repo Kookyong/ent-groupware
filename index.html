@@ -1488,7 +1488,10 @@
           return;
         }
         setApprovals((prev) => prev.filter((d) => d.id !== doc.id));
-        showToast(`[${doc.docNo}] 결재 상신이 취소(삭제)되었습니다.`);
+        if (viewApprovalDoc?.id === doc.id) {
+          setViewApprovalDoc(null);
+        }
+        showToast(`[${doc.docNo}] 결재 문서가 삭제되었습니다.`);
       };
 
       const handleSaveApproval = (e) => {
@@ -4576,6 +4579,24 @@
                                     </div>
 
                                     <div className="flex flex-wrap gap-1.5">
+                                      {canModifyOrDeleteDoc(doc) && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartEditApproval(doc)}
+                                            className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-extrabold"
+                                          >
+                                            {doc.status === "반려" ? "수정 및 재상신" : "수정"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteApproval(doc)}
+                                            className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold"
+                                          >
+                                            {isCeo ? "문서 삭제" : "상신취소"}
+                                          </button>
+                                        </>
+                                      )}
                                       {isMyReference && (
                                         <button
                                           type="button"
@@ -7300,19 +7321,28 @@
                   )}
 
                   <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-100">
-                    <div>
+                    <div className="flex flex-wrap gap-1.5">
                       {canModifyOrDeleteDoc(viewApprovalDoc) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = viewApprovalDoc;
-                            setViewApprovalDoc(null);
-                            handleStartEditApproval(target);
-                          }}
-                          className="px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 font-extrabold"
-                        >
-                          {viewApprovalDoc.status === "반려" ? "수정 및 재상신" : "문서 수정"}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const target = viewApprovalDoc;
+                              setViewApprovalDoc(null);
+                              handleStartEditApproval(target);
+                            }}
+                            className="px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 font-extrabold"
+                          >
+                            {viewApprovalDoc.status === "반려" ? "수정 및 재상신" : "문서 수정"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteApproval(viewApprovalDoc)}
+                            className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-extrabold"
+                          >
+                            {isCeo ? "문서 삭제" : "상신취소"}
+                          </button>
+                        </>
                       )}
                     </div>
                     <div className="flex gap-2">
