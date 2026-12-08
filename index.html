@@ -107,6 +107,14 @@
       { id: "SP", name: "에스피정보통신", type: "개인사업자", bizNo: "476-12-00655", ceo: "최종민" },
     ];
 
+    const ENT_SHARED_PAYROLL_NAMES = ["장현철", "박정훈", "손민아"];
+    const ENT_SP_PAYROLL_LINK_MAP = {
+      "00jhc": "00jhc1",
+      ecopeople: "ecopeople1",
+      dfgsas: "spt1",
+    };
+    const SP_SELF_ONLY_LOGIN_IDS = ["00jhc1", "ecopeople1", "spt1"];
+
     const ROLES = ["대표", "담당", "내근", "현장", "협력사", "일용"];
     const POSITIONS = ["대표이사", "대표", "담당", "팀장", "차장", "과장", "대리", "사원"];
     const INITIAL_DEPARTMENTS = ["경영지원담당", "인프라담당", "전략영업담당"];
@@ -500,7 +508,10 @@
       }
 
       if (emp.payType === "사업소득") {
-        const grossPay = Number(emp.basePay) || 0;
+        const contractPay = Number(emp.basePay) || 0;
+        const bizOtherPay = Number(emp.bizOtherPay) || 0;
+        const bizOvertimePay = Number(emp.bizOvertimePay) || 0;
+        const grossPay = contractPay + bizOtherPay + bizOvertimePay;
         const incomeTax = Math.round(grossPay * 0.03);
         const localTax = Math.round(grossPay * 0.003);
         const totalDeduction = incomeTax + localTax;
@@ -517,7 +528,9 @@
           payType: "사업소득",
           bank: emp.bank,
           account: emp.account,
-          basePay: grossPay,
+          basePay: contractPay,
+          bizOtherPay,
+          bizOvertimePay,
           mealAllowance: 0,
           positionAllowance: 0,
           carAllowance: 0,
@@ -609,6 +622,37 @@
         </span>
       );
     };
+
+    class ErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { hasError: false, errorMsg: "" };
+      }
+      static getDerivedStateFromError(error) {
+        return { hasError: true, errorMsg: error?.message || "렌더링 오류" };
+      }
+      render() {
+        if (this.state.hasError) {
+          return (
+            <div className="min-h-screen flex items-center justify-center bg-[#F5F7FB] p-4">
+              <div className="bg-white p-6 rounded-3xl shadow-xl border border-rose-200 max-w-md w-full text-center space-y-3">
+                <div className="text-2xl">⚠️</div>
+                <h2 className="text-base font-black text-slate-900">화면 표시 중 오류가 발생했습니다</h2>
+                <p className="text-xs text-slate-500 break-all">{this.state.errorMsg}</p>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold"
+                >
+                  새로고침하여 복구
+                </button>
+              </div>
+            </div>
+          );
+        }
+        return this.props.children;
+      }
+    }
 
     // ============================================================================
     // 3. 메인 애플리케이션
@@ -762,7 +806,17 @@
             setDepartments(normalizedDepts.includes("경영지원담당") ? normalizedDepts : ["경영지원담당", ...normalizedDepts]);
           }
           if (Array.isArray(data.employees) && data.employees.length > 0) {
-            setEmployees(ensureAdminAccount(data.employees));
+            setEmployees((prev) => {
+              const remoteList = ensureAdminAccount(data.employees);
+              const map = new Map();
+              remoteList.forEach((emp) => {
+                if (emp && emp.id) map.set(emp.id, emp);
+              });
+              prev.forEach((emp) => {
+                if (emp && emp.id && !map.has(emp.id)) map.set(emp.id, emp);
+              });
+              return ensureAdminAccount(Array.from(map.values()));
+            });
           }
           if (Array.isArray(data.attendance)) setAttendance(data.attendance);
           if (Array.isArray(data.approvals)) setApprovals(data.approvals);
@@ -954,8 +1008,8 @@
           setLoginError("아이디와 비밀번호를 모두 입력해 주세요.");
           return;
         }
-        const found = employees.find((emp) => (emp.loginId || "").toLowerCase() === idTrim);
-        if (!found || (found.password || "1234") !== pwTrim) {
+        const found = employees.find((emp) => (emp.loginId || "").trim().toLowerCase() === idTrim);
+        if (!found || String(found.password || "1234").trim() !== pwTrim) {
           setLoginError("아이디 또는 비밀번호가 올바르지 않습니다.");
           return;
         }
@@ -2118,6 +2172,8 @@
         bank: "기업은행",
         account: "",
         basePay: 0,
+        bizOtherPay: 0,
+        bizOvertimePay: 0,
         mealAllowance: 0,
         positionAllowance: 0,
         carAllowance: 0,
@@ -2148,6 +2204,8 @@
           bank: target.bank && target.bank !== "-" ? target.bank : "기업은행",
           account: target.account && target.account !== "-" ? target.account : "",
           basePay: Number(target.basePay) || 0,
+          bizOtherPay: Number(target.bizOtherPay) || 0,
+          bizOvertimePay: Number(target.bizOvertimePay) || 0,
           mealAllowance: Number(target.mealAllowance) || 0,
           positionAllowance: Number(target.positionAllowance) || 0,
           carAllowance: Number(target.carAllowance) || 0,
@@ -2249,8 +2307,8 @@
         });
       };
 
-      const handleSaveHrPayroll = (e, emp) => {
-        e.preventDefault();
+      const handleSaveHrPayroll = (e, emp, maskRrnAfterSave = false) => {
+        if (e && e.preventDefault) e.preventDefault();
         if (!isAdminOrCeo || !emp) {
           showToast("직원 급여내역 수정은 대표 또는 담당 권한만 가능합니다.", "error");
           return;
@@ -2259,16 +2317,19 @@
         const dailyRate = Number(hrPayrollForm.dailyRate) || 0;
         const workDays = Number(hrPayrollForm.workDays) || 0;
         const computedBase = payType === "일용근로" ? dailyRate * workDays : Number(hrPayrollForm.basePay) || 0;
+        const canSaveRrn = isRrnUnlocked || !emp.rrn || emp.rrn === "-";
 
         const updatedEmployees = employees.map((item) =>
           item.id === emp.id
             ? {
                 ...item,
-                rrn: isRrnUnlocked ? (hrPayrollForm.rrn || "").trim() : item.rrn,
+                rrn: canSaveRrn ? (hrPayrollForm.rrn || "").trim() : item.rrn,
                 payType,
                 bank: (hrPayrollForm.bank || "").trim() || "기업은행",
                 account: (hrPayrollForm.account || "").trim(),
                 basePay: computedBase,
+                bizOtherPay: payType === "사업소득" ? Number(hrPayrollForm.bizOtherPay) || 0 : 0,
+                bizOvertimePay: payType === "사업소득" ? Number(hrPayrollForm.bizOvertimePay) || 0 : 0,
                 mealAllowance: payType === "근로소득" ? Number(hrPayrollForm.mealAllowance) || 0 : 0,
                 positionAllowance: payType === "근로소득" ? Number(hrPayrollForm.positionAllowance) || 0 : 0,
                 carAllowance: payType === "근로소득" ? Number(hrPayrollForm.carAllowance) || 0 : 0,
@@ -2291,11 +2352,22 @@
         hrEditingDirtyRef.current = false;
         setEmployees(updatedEmployees);
         if (savedTarget) syncHrFormFromEmp(savedTarget);
-        addAuditLog("직원관리", "급여·계좌 수정", `[${emp.name}] 급여(${payType}) 및 계좌 정보 수정`);
+        if (maskRrnAfterSave) {
+          setIsRrnUnlocked(false);
+        }
+        addAuditLog(
+          "직원관리",
+          maskRrnAfterSave ? "급여·주민번호 수정 및 마스킹처리" : "급여·계좌 수정",
+          `[${emp.name}] 급여(${payType}) 및 계좌 정보 수정`
+        );
         setTimeout(() => {
           isRemoteSyncingRef.current = false;
         }, 400);
-        showToast(`[${emp.name}] 급여 · 계좌 · 4대보험 수정 내용이 저장되었습니다.`);
+        showToast(
+          maskRrnAfterSave
+            ? `[${emp.name}] 정보가 저장되고 주민등록번호가 마스킹처리 되었습니다.`
+            : `[${emp.name}] 급여 · 계좌 · 4대보험 수정 내용이 저장되었습니다.`
+        );
       };
 
       const handleUploadEmpFiles = (empId, fileList) => {
@@ -2458,7 +2530,7 @@
       };
 
       // ============================================================================
-      // 9. 월별 급여 · 정산 명세서 & 통장 · 손익계산
+      // 9. 월별 급여 · 정산 명세서 (JPG/PDF 다운로드) & 통장 · 손익계산
       // ============================================================================
       const [payrollMonth, setPayrollMonth] = useState(() => currentMonthStr);
       const [payslipModalItem, setPayslipModalItem] = useState(null);
@@ -2489,6 +2561,7 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
+            addAuditLog("급여·정산", "명세서 JPG 다운로드", `${safeName}.jpg`);
             showToast(`${safeName}.jpg 파일이 다운로드되었습니다.`);
           } else {
             const jspdfLib = window.jspdf;
@@ -2508,6 +2581,7 @@
             const offsetX = (pageWidth - finalW) / 2;
             pdf.addImage(imgData, "JPEG", offsetX, margin, finalW, finalH);
             pdf.save(`${safeName}.pdf`);
+            addAuditLog("급여·정산", "명세서 PDF 다운로드", `${safeName}.pdf`);
             showToast(`${safeName}.pdf 파일이 다운로드되었습니다.`);
           }
         } catch (err) {
@@ -2517,9 +2591,20 @@
         }
       };
 
+      const isPayslipOwnerOrLinked = (item) => {
+        if (!item) return false;
+        if (item.id === currentUser.id) return true;
+        const curLoginId = String(currentUser?.loginId || "").trim().toLowerCase();
+        const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[curLoginId];
+        if (!linkedSpLoginId || item.companyId !== "SP") return false;
+        const itemLoginId = String(item.loginId || "").trim().toLowerCase();
+        if (itemLoginId) return itemLoginId === linkedSpLoginId;
+        return String(item.name || "").trim() === String(currentUser?.name || "").trim();
+      };
+
       const recordPayslipRead = (item, explicitConfirm = false) => {
         if (!item) return;
-        const isOwner = item.id === currentUser.id;
+        const isOwner = isPayslipOwnerOrLinked(item);
         if (!isOwner && !explicitConfirm) return;
         const key = `${payrollMonth}_${item.id}`;
         const timestamp = `${todayStr} ${nowTime.toTimeString().slice(0, 5)}`;
@@ -2544,7 +2629,7 @@
 
       const handleOpenPayslip = (item) => {
         setPayslipModalItem(item);
-        if (item.id === currentUser.id) {
+        if (isPayslipOwnerOrLinked(item)) {
           recordPayslipRead(item, false);
         }
       };
@@ -2706,7 +2791,10 @@
       const allPayrollItems = useMemo(() => {
         const autoItems = employees
           .filter((e) => e.status === "승인완료")
-          .map((e) => calculatePayrollItem(e, attendance, payrollMonth));
+          .map((e) => ({
+            ...calculatePayrollItem(e, attendance, payrollMonth),
+            loginId: e.loginId || "",
+          }));
 
         const manualConverted = manualPayrollItems
           .filter((m) => !m.month || m.month === payrollMonth)
@@ -2722,6 +2810,7 @@
 
             return {
               id: m.id,
+              loginId: "",
               companyId: m.companyId,
               name: m.name,
               role: "수기정산",
@@ -2760,10 +2849,54 @@
         return [...autoItems, ...manualConverted];
       }, [employees, attendance, manualPayrollItems, payrollMonth]);
 
+      // 급여 · 정산 조회:
+      // - ㈜이앤티 장현철(00jhc) -> 본인 + 에스피정보통신 장현철(00jhc1)만 조회
+      // - ㈜이앤티 박정훈(ecopeople) -> 본인 + 에스피정보통신 박정훈(ecopeople1)만 조회
+      // - ㈜이앤티 손민아(dfgsas) -> 본인 + 에스피정보통신 손민아(spt1)만 조회
+      // - 에스피정보통신 00jhc1 / ecopeople1 / spt1 로그인 시 -> 오직 본인 것만 조회
       const visiblePayrollItems = useMemo(() => {
-        if (isCeo) return allPayrollItems.filter((i) => isVisibleCompany(i.companyId));
+        const curLoginId = String(currentUser?.loginId || "").trim().toLowerCase();
+        const curName = String(currentUser?.name || "").trim();
+
+        const isSharedSpMember = (item) => {
+          if (item.companyId !== "SP") return false;
+          const itemLoginId = String(item.loginId || "").trim().toLowerCase();
+          return (
+            SP_SELF_ONLY_LOGIN_IDS.includes(itemLoginId) ||
+            ENT_SHARED_PAYROLL_NAMES.includes(String(item.name || "").trim())
+          );
+        };
+
+        // 에스피정보통신 00jhc1 / ecopeople1 / spt1 본인 로그인 시 본인 정산내역서만 표시
+        if (
+          currentUser?.companyId === "SP" &&
+          (SP_SELF_ONLY_LOGIN_IDS.includes(curLoginId) || ENT_SHARED_PAYROLL_NAMES.includes(curName))
+        ) {
+          return allPayrollItems.filter((i) => i.id === currentUser.id);
+        }
+
+        // ㈜이앤티 00jhc / ecopeople / dfgsas 로그인 시: 본인(ENT) + 매칭된 본인(SP) 정산내역서만 표시
+        const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[curLoginId];
+        if (linkedSpLoginId) {
+          return allPayrollItems.filter((i) => {
+            if (i.id === currentUser.id) return true;
+            if (i.companyId !== "SP") return false;
+            const itemLoginId = String(i.loginId || "").trim().toLowerCase();
+            if (itemLoginId) return itemLoginId === linkedSpLoginId;
+            return String(i.name || "").trim() === curName;
+          });
+        }
+
+        if (isCeo) {
+          return allPayrollItems.filter(
+            (i) => isVisibleCompany(i.companyId) || (selectedCompany === "ENT" && isSharedSpMember(i))
+          );
+        }
+        if (currentUser?.companyId === "ENT" && currentRole === "담당") {
+          return allPayrollItems.filter((i) => i.companyId === "ENT" || isSharedSpMember(i));
+        }
         return allPayrollItems.filter((i) => i.id === currentUser.id);
-      }, [allPayrollItems, isCeo, currentUser.id, visibleCompanies]);
+      }, [allPayrollItems, isCeo, currentRole, currentUser, visibleCompanies, selectedCompany]);
 
       const [bankUploadCompany, setBankUploadCompany] = useState("ENT");
       const [bankSearch, setBankSearch] = useState("");
@@ -2934,6 +3067,8 @@
           joinDate: todayStr,
           payType: signupForm.payType,
           basePay: Number(signupForm.basePay) || 0,
+          bizOtherPay: 0,
+          bizOvertimePay: 0,
           mealAllowance: 0,
           positionAllowance: 0,
           carAllowance: 0,
@@ -5293,7 +5428,7 @@
                 })()}
 
                 {/* ============================================================ */}
-                {/* TAB 5: 직원관리 (대표자 전용) */}
+                {/* TAB 5: 직원관리 (대표자 전용 · 기존 카드 레이아웃 + 주민번호 마스킹 + 사업소득 3항목) */}
                 {/* ============================================================ */}
                 {!isDayWorker && isCeo && activeTab === "employees" && (() => {
                   const baseEmployees = employees.filter((e) => isVisibleCompany(e.companyId));
@@ -5556,7 +5691,7 @@
 
                             {/* 급여 · 계좌 · 주민번호 · 4대보험 수정 */}
                             <form
-                              onSubmit={(e) => handleSaveHrPayroll(e, activeEmp)}
+                              onSubmit={(e) => handleSaveHrPayroll(e, activeEmp, false)}
                               className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4 text-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -5570,8 +5705,34 @@
 
                               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                                 <div>
-                                  <label className="block font-bold text-slate-600 mb-1">주민등록번호</label>
-                                  {isRrnUnlocked ? (
+                                  <div className="flex items-center justify-between mb-1">
+                                    <label className="font-bold text-slate-600">주민등록번호</label>
+                                    {isRrnUnlocked ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setIsRrnUnlocked(false);
+                                          showToast("주민등록번호가 마스킹처리 되었습니다.");
+                                        }}
+                                        className="text-[10px] font-extrabold text-slate-700 hover:underline"
+                                      >
+                                        🔒 마스킹처리
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRrnPwInput("");
+                                          setRrnPwError("");
+                                          setRrnUnlockModalOpen(true);
+                                        }}
+                                        className="text-[10px] font-extrabold text-blue-600 hover:underline"
+                                      >
+                                        🔓 수정·해제
+                                      </button>
+                                    )}
+                                  </div>
+                                  {isRrnUnlocked || !activeEmp.rrn || activeEmp.rrn === "-" ? (
                                     <input
                                       type="text"
                                       value={hrPayrollForm.rrn}
@@ -5580,7 +5741,15 @@
                                       className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white font-mono font-bold"
                                     />
                                   ) : (
-                                    <div className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 font-mono text-slate-600">
+                                    <div
+                                      onClick={() => {
+                                        setRrnPwInput("");
+                                        setRrnPwError("");
+                                        setRrnUnlockModalOpen(true);
+                                      }}
+                                      title="클릭하여 비밀번호 인증 후 주민번호 수정"
+                                      className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 font-mono text-slate-600 cursor-pointer hover:border-blue-300"
+                                    >
                                       {maskRRN(activeEmp.rrn, false)}
                                     </div>
                                   )}
@@ -5644,11 +5813,39 @@
                                       />
                                     </div>
                                   </>
+                                ) : hrPayrollForm.payType === "사업소득" ? (
+                                  <>
+                                    <div>
+                                      <label className="block font-bold text-slate-600 mb-1">계약 지급액 (원)</label>
+                                      <input
+                                        type="number"
+                                        value={hrPayrollForm.basePay}
+                                        onChange={(e) => handleHrPayrollFieldChange("basePay", e.target.value, activeEmp)}
+                                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block font-bold text-slate-600 mb-1">기타금액 (원)</label>
+                                      <input
+                                        type="number"
+                                        value={hrPayrollForm.bizOtherPay}
+                                        onChange={(e) => handleHrPayrollFieldChange("bizOtherPay", e.target.value, activeEmp)}
+                                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block font-bold text-slate-600 mb-1">시간외주말수당 (원)</label>
+                                      <input
+                                        type="number"
+                                        value={hrPayrollForm.bizOvertimePay}
+                                        onChange={(e) => handleHrPayrollFieldChange("bizOvertimePay", e.target.value, activeEmp)}
+                                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                                      />
+                                    </div>
+                                  </>
                                 ) : (
                                   <div>
-                                    <label className="block font-bold text-slate-600 mb-1">
-                                      {hrPayrollForm.payType === "사업소득" ? "계약 지급액 (원)" : "기본급 (원)"}
-                                    </label>
+                                    <label className="block font-bold text-slate-600 mb-1">기본급 (원)</label>
                                     <input
                                       type="number"
                                       value={hrPayrollForm.basePay}
@@ -5746,6 +5943,8 @@
                                       hrPayrollForm.payType === "일용근로"
                                         ? (Number(hrPayrollForm.dailyRate) || 0) * (Number(hrPayrollForm.workDays) || 0)
                                         : Number(hrPayrollForm.basePay) || 0,
+                                    bizOtherPay: Number(hrPayrollForm.bizOtherPay) || 0,
+                                    bizOvertimePay: Number(hrPayrollForm.bizOvertimePay) || 0,
                                     mealAllowance: Number(hrPayrollForm.mealAllowance) || 0,
                                     positionAllowance: Number(hrPayrollForm.positionAllowance) || 0,
                                     carAllowance: Number(hrPayrollForm.carAllowance) || 0,
@@ -5776,7 +5975,7 @@
                                         <strong className="font-mono text-emerald-700 text-sm">{fmtKRW(livePreview.netPay)}</strong>
                                       </span>
                                     </div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
                                       <button
                                         type="button"
                                         onClick={() => handleSelectTab("payroll")}
@@ -5786,9 +5985,16 @@
                                       </button>
                                       <button
                                         type="submit"
-                                        className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
+                                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
                                       >
                                         수정 저장
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => handleSaveHrPayroll(e, activeEmp, true)}
+                                        className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold shadow-sm"
+                                      >
+                                        🔒 수정저장 및 마스킹처리
                                       </button>
                                     </div>
                                   </div>
@@ -6347,7 +6553,7 @@
                 )}
 
                 {/* ============================================================ */}
-                {/* TAB 7: 급여 · 정산 */}
+                {/* TAB 7: 급여 · 정산 (㈜이앤티 조회 시 장현철·박정훈·손민아 추가 표시) */}
                 {/* ============================================================ */}
                 {activeTab === "payroll" && (
                   !isFinanceUnlocked ? (
@@ -6390,7 +6596,9 @@
                             })()}
                           </div>
                           <p className="text-xs text-slate-500 mt-0.5">
-                            귀속 월을 선택해 월별 급여명세서 및 직원별 확인 여부를 조회할 수 있습니다.
+                            {selectedCompany === "ENT" || (!isCeo && currentUser?.companyId === "ENT")
+                              ? "㈜이앤티 소속 임직원 및 에스피정보통신 연동 대상자(장현철·박정훈·손민아) 급여정산내역서가 함께 표시됩니다."
+                              : "귀속 월을 선택해 월별 급여명세서 및 직원별 확인 여부를 조회할 수 있습니다."}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -8028,7 +8236,7 @@
           })()}
 
           {/* ==================================================================== */}
-          {/* 모달 F: 월별 급여 · 정산 명세서 출력 모달 */}
+          {/* 모달 F: 월별 급여 · 정산 명세서 출력 모달 (JPG / PDF 다운로드 지원) */}
           {/* ==================================================================== */}
           {payslipModalItem && (
             <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
@@ -8076,21 +8284,35 @@
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
                       <div className="font-extrabold text-blue-700 border-b border-slate-100 pb-2">지급 내역</div>
-                      <div className="flex justify-between"><span>기본급 / 공급가액</span><span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span></div>
-                      {payslipModalItem.mealAllowance > 0 && (
-                        <div className="flex justify-between"><span>식대 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.mealAllowance)}</span></div>
-                      )}
-                      {payslipModalItem.carAllowance > 0 && (
-                        <div className="flex justify-between"><span>차량유지비 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.carAllowance)}</span></div>
-                      )}
-                      {payslipModalItem.positionAllowance > 0 && (
-                        <div className="flex justify-between"><span>직책수당</span><span className="font-mono">{fmtKRW(payslipModalItem.positionAllowance)}</span></div>
-                      )}
-                      {payslipModalItem.overtimePay > 0 && (
-                        <div className="flex justify-between"><span>연장·휴일수당</span><span className="font-mono">{fmtKRW(payslipModalItem.overtimePay)}</span></div>
-                      )}
-                      {payslipModalItem.incentive > 0 && (
-                        <div className="flex justify-between"><span>인센티브</span><span className="font-mono">{fmtKRW(payslipModalItem.incentive)}</span></div>
+                      {payslipModalItem.payType === "사업소득" ? (
+                        <>
+                          <div className="flex justify-between"><span>계약 지급액</span><span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span></div>
+                          {Number(payslipModalItem.bizOtherPay) > 0 && (
+                            <div className="flex justify-between"><span>기타금액</span><span className="font-mono">{fmtKRW(payslipModalItem.bizOtherPay)}</span></div>
+                          )}
+                          {Number(payslipModalItem.bizOvertimePay) > 0 && (
+                            <div className="flex justify-between"><span>시간외주말수당</span><span className="font-mono">{fmtKRW(payslipModalItem.bizOvertimePay)}</span></div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex justify-between"><span>기본급 / 공급가액</span><span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span></div>
+                          {payslipModalItem.mealAllowance > 0 && (
+                            <div className="flex justify-between"><span>식대 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.mealAllowance)}</span></div>
+                          )}
+                          {payslipModalItem.carAllowance > 0 && (
+                            <div className="flex justify-between"><span>차량유지비 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.carAllowance)}</span></div>
+                          )}
+                          {payslipModalItem.positionAllowance > 0 && (
+                            <div className="flex justify-between"><span>직책수당</span><span className="font-mono">{fmtKRW(payslipModalItem.positionAllowance)}</span></div>
+                          )}
+                          {payslipModalItem.overtimePay > 0 && (
+                            <div className="flex justify-between"><span>연장·휴일수당</span><span className="font-mono">{fmtKRW(payslipModalItem.overtimePay)}</span></div>
+                          )}
+                          {payslipModalItem.incentive > 0 && (
+                            <div className="flex justify-between"><span>인센티브</span><span className="font-mono">{fmtKRW(payslipModalItem.incentive)}</span></div>
+                          )}
+                        </>
                       )}
                       <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-blue-900">
                         <span>지급 합계</span><span>{fmtKRW(payslipModalItem.grossPay)}</span>
@@ -8141,7 +8363,7 @@
                           </span>
                         )}
                       </div>
-                      {!receipt?.confirmed && (payslipModalItem.id === currentUser.id || isCeo) && (
+                      {!receipt?.confirmed && (isPayslipOwnerOrLinked(payslipModalItem) || isCeo) && (
                         <button
                           type="button"
                           onClick={() => recordPayslipRead(payslipModalItem, true)}
@@ -8927,7 +9149,11 @@
     }
 
     const root = ReactDOM.createRoot(document.getElementById("root"));
-    root.render(<App />);
+    root.render(
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    );
   </script>
 </body>
 </html>
