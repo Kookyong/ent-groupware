@@ -452,15 +452,27 @@
         const autoHi = Math.round(taxablePay * 0.03545);
         const autoLtc = Math.round(autoHi * 0.1295);
         const autoEi = Math.round(taxablePay * 0.009);
+        const autoIncomeTax = Math.round(taxablePay * 0.03);
+        const autoLocalTax = Math.round(autoIncomeTax * 0.1);
 
         const np = emp.useCustomInsurance ? Number(emp.customNp) || 0 : autoNp;
         const hi = emp.useCustomInsurance ? Number(emp.customHi) || 0 : autoHi;
         const ltc = emp.useCustomInsurance ? Number(emp.customLtc) || 0 : autoLtc;
         const ei = emp.useCustomInsurance ? Number(emp.customEi) || 0 : autoEi;
 
-        const incomeTax = Math.round(taxablePay * 0.03);
-        const localTax = Math.round(incomeTax * 0.1);
-        const totalDeduction = np + hi + ltc + ei + incomeTax + localTax;
+        const incomeTax =
+          emp.customIncomeTax !== undefined && emp.customIncomeTax !== ""
+            ? Number(emp.customIncomeTax) || 0
+            : autoIncomeTax;
+        const localTax =
+          emp.customLocalTax !== undefined && emp.customLocalTax !== ""
+            ? Number(emp.customLocalTax) || 0
+            : emp.customIncomeTax !== undefined && emp.customIncomeTax !== ""
+            ? Math.round(incomeTax * 0.1)
+            : autoLocalTax;
+        const yearEndTax = Number(emp.yearEndTax) || 0;
+
+        const totalDeduction = np + hi + ltc + ei + incomeTax + localTax + yearEndTax;
         const netPay = grossPay - totalDeduction;
 
         return {
@@ -494,6 +506,7 @@
           ei,
           incomeTax,
           localTax,
+          yearEndTax,
           vat: 0,
           totalDeduction,
           netPay,
@@ -2182,6 +2195,7 @@
       const [newEmpCardBank, setNewEmpCardBank] = useState(CARD_ISSUERS[0]);
       const [newEmpCardNo, setNewEmpCardNo] = useState("");
       const [hrPayrollForm, setHrPayrollForm] = useState({
+        joinDate: "",
         rrn: "",
         payType: "근로소득",
         bank: "기업은행",
@@ -2200,7 +2214,11 @@
         hi: 0,
         ltc: 0,
         ei: 0,
+        incomeTax: 0,
+        localTax: 0,
+        yearEndTax: 0,
         useCustomInsurance: false,
+        useCustomTax: false,
       });
       const [hrUploadCategory, setHrUploadCategory] = useState(HR_DOC_CATEGORIES[0]);
       const [hrUploadMemo, setHrUploadMemo] = useState("");
@@ -2214,6 +2232,7 @@
         loadedHrEmpIdRef.current = target.id;
         hrEditingDirtyRef.current = false;
         setHrPayrollForm({
+          joinDate: target.joinDate && target.joinDate !== "-" ? target.joinDate : todayStr,
           rrn: target.rrn && target.rrn !== "-" ? target.rrn : "",
           payType: target.payType || "근로소득",
           bank: target.bank && target.bank !== "-" ? target.bank : "기업은행",
@@ -2232,7 +2251,11 @@
           hi: calc.hi,
           ltc: calc.ltc,
           ei: calc.ei,
+          incomeTax: calc.incomeTax,
+          localTax: calc.localTax,
+          yearEndTax: Number(target.yearEndTax) || 0,
           useCustomInsurance: Boolean(target.useCustomInsurance),
+          useCustomTax: target.customIncomeTax !== undefined && target.customIncomeTax !== "",
         });
       };
 
@@ -2286,7 +2309,6 @@
         setHrPayrollForm((prev) => {
           const next = { ...prev, [field]: value };
           if (
-            !next.useCustomInsurance &&
             next.payType === "근로소득" &&
             [
               "payType",
@@ -2313,10 +2335,16 @@
               },
               attendance
             );
-            next.np = calc.np;
-            next.hi = calc.hi;
-            next.ltc = calc.ltc;
-            next.ei = calc.ei;
+            if (!next.useCustomInsurance) {
+              next.np = calc.np;
+              next.hi = calc.hi;
+              next.ltc = calc.ltc;
+              next.ei = calc.ei;
+            }
+            if (!next.useCustomTax) {
+              next.incomeTax = calc.incomeTax;
+              next.localTax = calc.localTax;
+            }
           }
           return next;
         });
@@ -2338,6 +2366,7 @@
           item.id === emp.id
             ? {
                 ...item,
+                joinDate: (hrPayrollForm.joinDate || "").trim() || item.joinDate || todayStr,
                 rrn: canSaveRrn ? (hrPayrollForm.rrn || "").trim() : item.rrn,
                 payType,
                 bank: (hrPayrollForm.bank || "").trim() || "기업은행",
@@ -2358,6 +2387,11 @@
                 customHi: payType === "근로소득" ? Number(hrPayrollForm.hi) || 0 : 0,
                 customLtc: payType === "근로소득" ? Number(hrPayrollForm.ltc) || 0 : 0,
                 customEi: payType === "근로소득" ? Number(hrPayrollForm.ei) || 0 : 0,
+                customIncomeTax:
+                  payType === "근로소득" && hrPayrollForm.useCustomTax ? Number(hrPayrollForm.incomeTax) || 0 : "",
+                customLocalTax:
+                  payType === "근로소득" && hrPayrollForm.useCustomTax ? Number(hrPayrollForm.localTax) || 0 : "",
+                yearEndTax: payType === "근로소득" ? Number(hrPayrollForm.yearEndTax) || 0 : 0,
               }
             : item
         );
@@ -2372,8 +2406,8 @@
         }
         addAuditLog(
           "직원관리",
-          maskRrnAfterSave ? "급여·주민번호 수정 및 마스킹처리" : "급여·계좌 수정",
-          `[${emp.name}] 급여(${payType}) 및 계좌 정보 수정`
+          maskRrnAfterSave ? "급여·주민번호·입사일 수정 및 마스킹처리" : "급여·계좌·입사일·4대보험 저장",
+          `[${emp.name}] 입사일(${savedTarget?.joinDate || "-"}) · 급여(${payType}) · 계좌 저장`
         );
         setTimeout(() => {
           isRemoteSyncingRef.current = false;
@@ -2381,7 +2415,7 @@
         showToast(
           maskRrnAfterSave
             ? `[${emp.name}] 정보가 저장되고 주민등록번호가 마스킹처리 되었습니다.`
-            : `[${emp.name}] 급여 · 계좌 · 4대보험 수정 내용이 저장되었습니다.`
+            : `[${emp.name}] 급여 · 계좌 · 입사일 · 4대보험 내용이 저장되었습니다.`
         );
       };
 
@@ -5704,21 +5738,47 @@
                               </div>
                             )}
 
-                            {/* 급여 · 계좌 · 주민번호 · 4대보험 수정 */}
+                            {/* 급여 · 계좌 · 입사일 · 주민번호 · 4대보험 수정 */}
                             <form
                               onSubmit={(e) => handleSaveHrPayroll(e, activeEmp, false)}
                               className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4 text-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                                <h2 className="text-sm font-black text-slate-900">
-                                  [{activeEmp.name}] 급여 · 계좌 · 주민번호 · 4대보험 수정
-                                </h2>
-                                <span className="text-[11px] font-bold text-blue-600">
-                                  저장 시 급여·정산 명세서에 즉시 연동됩니다
-                                </span>
+                                <div>
+                                  <h2 className="text-sm font-black text-slate-900">
+                                    [{activeEmp.name}] 급여 · 계좌 · 입사일 · 4대보험 입력
+                                  </h2>
+                                  <span className="text-[11px] font-bold text-blue-600">
+                                    저장 시 급여·정산 명세서 및 퇴직금 정산에 즉시 연동됩니다
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="submit"
+                                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
+                                  >
+                                    💾 저장
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleSaveHrPayroll(e, activeEmp, true)}
+                                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold shadow-sm"
+                                  >
+                                    🔒 저장 및 마스킹
+                                  </button>
+                                </div>
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                                <div>
+                                  <label className="block font-bold text-slate-600 mb-1">입사일</label>
+                                  <input
+                                    type="date"
+                                    value={hrPayrollForm.joinDate || ""}
+                                    onChange={(e) => handleHrPayrollFieldChange("joinDate", e.target.value, activeEmp)}
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                                  />
+                                </div>
                                 <div>
                                   <div className="flex items-center justify-between mb-1">
                                     <label className="font-bold text-slate-600">주민등록번호</label>
@@ -5923,29 +5983,45 @@
                               </div>
 
                               {hrPayrollForm.payType === "근로소득" && (
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                                  {[
-                                    { key: "np", label: "국민연금 (4.5%)" },
-                                    { key: "hi", label: "건강보험 (3.545%)" },
-                                    { key: "ltc", label: "장기요양보험" },
-                                    { key: "ei", label: "고용보험 (0.9%)" },
-                                  ].map((ins) => (
-                                    <div key={ins.key}>
-                                      <label className="block text-[11px] font-bold text-slate-500 mb-1">{ins.label}</label>
-                                      <input
-                                        type="number"
-                                        value={hrPayrollForm[ins.key]}
-                                        onChange={(e) =>
-                                          setHrPayrollForm((prev) => ({
-                                            ...prev,
-                                            [ins.key]: e.target.value,
-                                            useCustomInsurance: true,
-                                          }))
-                                        }
-                                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold"
-                                      />
-                                    </div>
-                                  ))}
+                                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-black text-slate-700">
+                                      4대보험 · 소득세 · 지방소득세 · 연말정산 공제내역
+                                    </span>
+                                    <span className="text-[10px] text-slate-400">
+                                      연말정산 환급액은 마이너스(-)로 입력 가능
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                    {[
+                                      { key: "np", label: "국민연금 (4.5%)", type: "ins" },
+                                      { key: "hi", label: "건강보험 (3.545%)", type: "ins" },
+                                      { key: "ltc", label: "장기요양보험", type: "ins" },
+                                      { key: "ei", label: "고용보험 (0.9%)", type: "ins" },
+                                      { key: "incomeTax", label: "소득세", type: "tax" },
+                                      { key: "localTax", label: "지방소득세 (10%)", type: "tax" },
+                                      { key: "yearEndTax", label: "연말정산 (정산세액)", type: "ye" },
+                                    ].map((ins) => (
+                                      <div key={ins.key}>
+                                        <label className="block text-[11px] font-bold text-slate-500 mb-1">{ins.label}</label>
+                                        <input
+                                          type="number"
+                                          value={hrPayrollForm[ins.key]}
+                                          onChange={(e) => {
+                                            hrEditingDirtyRef.current = true;
+                                            const val = e.target.value;
+                                            setHrPayrollForm((prev) => ({
+                                              ...prev,
+                                              [ins.key]: val,
+                                              ...(ins.type === "ins" ? { useCustomInsurance: true } : {}),
+                                              ...(ins.type === "tax" ? { useCustomTax: true } : {}),
+                                            }));
+                                          }}
+                                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
                               )}
 
@@ -5972,6 +6048,9 @@
                                     customHi: Number(hrPayrollForm.hi) || 0,
                                     customLtc: Number(hrPayrollForm.ltc) || 0,
                                     customEi: Number(hrPayrollForm.ei) || 0,
+                                    customIncomeTax: hrPayrollForm.useCustomTax ? Number(hrPayrollForm.incomeTax) || 0 : "",
+                                    customLocalTax: hrPayrollForm.useCustomTax ? Number(hrPayrollForm.localTax) || 0 : "",
+                                    yearEndTax: Number(hrPayrollForm.yearEndTax) || 0,
                                   },
                                   attendance,
                                   payrollMonth
@@ -6000,16 +6079,16 @@
                                       </button>
                                       <button
                                         type="submit"
-                                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
+                                        className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm"
                                       >
-                                        수정 저장
+                                        💾 저장
                                       </button>
                                       <button
                                         type="button"
                                         onClick={(e) => handleSaveHrPayroll(e, activeEmp, true)}
                                         className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold shadow-sm"
                                       >
-                                        🔒 수정저장 및 마스킹처리
+                                        🔒 저장 및 마스킹처리
                                       </button>
                                     </div>
                                   </div>
@@ -8348,6 +8427,14 @@
                           {payslipModalItem.ei > 0 && <div className="flex justify-between"><span>고용보험 (0.9%)</span><span className="font-mono">{fmtKRW(payslipModalItem.ei)}</span></div>}
                           <div className="flex justify-between"><span>소득세</span><span className="font-mono">{fmtKRW(payslipModalItem.incomeTax)}</span></div>
                           <div className="flex justify-between"><span>지방소득세 (10%)</span><span className="font-mono">{fmtKRW(payslipModalItem.localTax)}</span></div>
+                          {Number(payslipModalItem.yearEndTax) !== 0 && (
+                            <div className="flex justify-between">
+                              <span>연말정산 (정산세액)</span>
+                              <span className={`font-mono ${Number(payslipModalItem.yearEndTax) < 0 ? "text-blue-700 font-bold" : ""}`}>
+                                {fmtKRW(payslipModalItem.yearEndTax)}
+                              </span>
+                            </div>
+                          )}
                           <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-rose-700">
                             <span>공제 합계</span><span>{fmtKRW(payslipModalItem.totalDeduction)}</span>
                           </div>
