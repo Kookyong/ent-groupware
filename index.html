@@ -14,6 +14,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
@@ -106,7 +108,7 @@
     ];
 
     const ROLES = ["대표", "담당", "내근", "현장", "협력사", "일용"];
-    const POSITIONS = ["대표이사", "대표", "담당", "차장", "과장", "대리", "사원"];
+    const POSITIONS = ["대표이사", "대표", "담당", "팀장", "차장", "과장", "대리", "사원"];
     const INITIAL_DEPARTMENTS = ["경영지원담당", "인프라담당", "전략영업담당"];
 
     const BANK_LIST = [
@@ -2460,6 +2462,60 @@
       // ============================================================================
       const [payrollMonth, setPayrollMonth] = useState(() => currentMonthStr);
       const [payslipModalItem, setPayslipModalItem] = useState(null);
+      const [isExportingPayslip, setIsExportingPayslip] = useState(false);
+      const payslipCaptureRef = useRef(null);
+
+      const handleDownloadPayslipFile = async (format = "jpg") => {
+        if (!payslipCaptureRef.current || !payslipModalItem) return;
+        if (!window.html2canvas) {
+          showToast("이미지 변환 모듈을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.", "error");
+          return;
+        }
+        try {
+          setIsExportingPayslip(true);
+          const canvas = await window.html2canvas(payslipCaptureRef.current, {
+            scale: 2,
+            backgroundColor: "#ffffff",
+            useCORS: true,
+          });
+          const docLabel = payslipModalItem.payType === "근로소득" ? "급여명세서" : "정산명세서";
+          const safeName = `${payrollMonth}월_${docLabel}_${payslipModalItem.name}`.replace(/\s+/g, "_");
+
+          if (format === "jpg") {
+            const jpgUrl = canvas.toDataURL("image/jpeg", 0.95);
+            const a = document.createElement("a");
+            a.href = jpgUrl;
+            a.download = `${safeName}.jpg`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            showToast(`${safeName}.jpg 파일이 다운로드되었습니다.`);
+          } else {
+            const jspdfLib = window.jspdf;
+            if (!jspdfLib || !jspdfLib.jsPDF) {
+              showToast("PDF 변환 모듈을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.", "error");
+              return;
+            }
+            const imgData = canvas.toDataURL("image/jpeg", 0.95);
+            const pdf = new jspdfLib.jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+            const pageWidth = pdf.internal.pageSize.getWidth();
+            const pageHeight = pdf.internal.pageSize.getHeight();
+            const margin = 12;
+            const usableW = pageWidth - margin * 2;
+            const imgH = (canvas.height * usableW) / canvas.width;
+            const finalH = Math.min(imgH, pageHeight - margin * 2);
+            const finalW = (canvas.width * finalH) / canvas.height;
+            const offsetX = (pageWidth - finalW) / 2;
+            pdf.addImage(imgData, "JPEG", offsetX, margin, finalW, finalH);
+            pdf.save(`${safeName}.pdf`);
+            showToast(`${safeName}.pdf 파일이 다운로드되었습니다.`);
+          }
+        } catch (err) {
+          showToast("명세서 파일 생성 중 오류가 발생했습니다.", "error");
+        } finally {
+          setIsExportingPayslip(false);
+        }
+      };
 
       const recordPayslipRead = (item, explicitConfirm = false) => {
         if (!item) return;
@@ -5101,7 +5157,7 @@
                 {/* TAB 4-2: 조직도 */}
                 {/* ============================================================ */}
                 {!isDayWorker && activeTab === "org_chart" && (() => {
-                  const posRank = { 대표이사: 1, 대표: 2, 담당: 3, 차장: 4, 과장: 5, 대리: 6, 사원: 7 };
+                  const posRank = { 대표이사: 1, 대표: 2, 담당: 3, 팀장: 4, 차장: 5, 과장: 6, 대리: 7, 사원: 8 };
                   const sortByPos = (a, b) => (posRank[a.position] || 99) - (posRank[b.position] || 99);
                   const activeEmps = employees.filter((e) => e.status === "승인완료" && e.companyId !== "SP");
                   const ceoMembers = activeEmps.filter((e) => e.role === "대표" || e.position === "대표이사").sort(sortByPos);
@@ -7977,89 +8033,96 @@
           {payslipModalItem && (
             <div className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
               <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto text-xs">
-                <div className="flex items-start justify-between border-b border-slate-200 pb-4">
-                  <div>
-                    <CompanyBadge companyId={payslipModalItem.companyId} />
-                    <h2 className="text-lg font-black text-slate-900 mt-1.5">
-                      {payrollMonth}월 {payslipModalItem.payType === "근로소득" ? "급여명세서" : "정산명세서"}
-                    </h2>
-                    <div className="text-slate-400 mt-0.5">
-                      지급계좌: <strong className="text-slate-700">{payslipModalItem.bank} {payslipModalItem.account || "미등록"}</strong>
+                <div ref={payslipCaptureRef} className="bg-white p-2 rounded-2xl space-y-5">
+                  <div className="flex items-start justify-between border-b border-slate-200 pb-4">
+                    <div>
+                      <CompanyBadge companyId={payslipModalItem.companyId} />
+                      <h2 className="text-lg font-black text-slate-900 mt-1.5">
+                        {payrollMonth}월 {payslipModalItem.payType === "근로소득" ? "급여명세서" : "정산명세서"}
+                      </h2>
+                      <div className="text-slate-400 mt-0.5">
+                        지급계좌: <strong className="text-slate-700">{payslipModalItem.bank} {payslipModalItem.account || "미등록"}</strong>
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      data-html2canvas-ignore="true"
+                      onClick={() => setPayslipModalItem(null)}
+                      className="text-slate-400 font-black text-sm"
+                    >
+                      ✕
+                    </button>
                   </div>
-                  <button type="button" onClick={() => setPayslipModalItem(null)} className="text-slate-400 font-black text-sm">
-                    ✕
-                  </button>
-                </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                  <div>
-                    <div className="text-slate-400">성명 / 업체명</div>
-                    <div className="font-black text-slate-900 mt-0.5">{payslipModalItem.name}</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400">직급 / 구분</div>
-                    <div className="font-bold mt-0.5">{payslipModalItem.position} ({payslipModalItem.payType})</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400">주민/사업자번호</div>
-                    <div className="font-mono font-bold mt-0.5">{maskRRN(payslipModalItem.rrn, isRrnUnlocked)}</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400">산출근거</div>
-                    <div className="font-bold text-indigo-700 mt-0.5">{payslipModalItem.memo}</div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
-                    <div className="font-extrabold text-blue-700 border-b border-slate-100 pb-2">지급 내역</div>
-                    <div className="flex justify-between"><span>기본급 / 공급가액</span><span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span></div>
-                    {payslipModalItem.mealAllowance > 0 && (
-                      <div className="flex justify-between"><span>식대 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.mealAllowance)}</span></div>
-                    )}
-                    {payslipModalItem.carAllowance > 0 && (
-                      <div className="flex justify-between"><span>차량유지비 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.carAllowance)}</span></div>
-                    )}
-                    {payslipModalItem.positionAllowance > 0 && (
-                      <div className="flex justify-between"><span>직책수당</span><span className="font-mono">{fmtKRW(payslipModalItem.positionAllowance)}</span></div>
-                    )}
-                    {payslipModalItem.overtimePay > 0 && (
-                      <div className="flex justify-between"><span>연장·휴일수당</span><span className="font-mono">{fmtKRW(payslipModalItem.overtimePay)}</span></div>
-                    )}
-                    {payslipModalItem.incentive > 0 && (
-                      <div className="flex justify-between"><span>인센티브</span><span className="font-mono">{fmtKRW(payslipModalItem.incentive)}</span></div>
-                    )}
-                    <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-blue-900">
-                      <span>지급 합계</span><span>{fmtKRW(payslipModalItem.grossPay)}</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                    <div>
+                      <div className="text-slate-400">성명 / 업체명</div>
+                      <div className="font-black text-slate-900 mt-0.5">{payslipModalItem.name}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">직급 / 구분</div>
+                      <div className="font-bold mt-0.5">{payslipModalItem.position} ({payslipModalItem.payType})</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">주민/사업자번호</div>
+                      <div className="font-mono font-bold mt-0.5">{maskRRN(payslipModalItem.rrn, isRrnUnlocked)}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-400">산출근거</div>
+                      <div className="font-bold text-indigo-700 mt-0.5">{payslipModalItem.memo}</div>
                     </div>
                   </div>
 
-                  <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
-                    <div className="font-extrabold text-rose-700 border-b border-slate-100 pb-2">
-                      {payslipModalItem.payType === "세금계산서" ? "부가가치세 (VAT)" : "공제 내역"}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
+                      <div className="font-extrabold text-blue-700 border-b border-slate-100 pb-2">지급 내역</div>
+                      <div className="flex justify-between"><span>기본급 / 공급가액</span><span className="font-mono font-bold">{fmtKRW(payslipModalItem.basePay)}</span></div>
+                      {payslipModalItem.mealAllowance > 0 && (
+                        <div className="flex justify-between"><span>식대 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.mealAllowance)}</span></div>
+                      )}
+                      {payslipModalItem.carAllowance > 0 && (
+                        <div className="flex justify-between"><span>차량유지비 (비과세)</span><span className="font-mono">{fmtKRW(payslipModalItem.carAllowance)}</span></div>
+                      )}
+                      {payslipModalItem.positionAllowance > 0 && (
+                        <div className="flex justify-between"><span>직책수당</span><span className="font-mono">{fmtKRW(payslipModalItem.positionAllowance)}</span></div>
+                      )}
+                      {payslipModalItem.overtimePay > 0 && (
+                        <div className="flex justify-between"><span>연장·휴일수당</span><span className="font-mono">{fmtKRW(payslipModalItem.overtimePay)}</span></div>
+                      )}
+                      {payslipModalItem.incentive > 0 && (
+                        <div className="flex justify-between"><span>인센티브</span><span className="font-mono">{fmtKRW(payslipModalItem.incentive)}</span></div>
+                      )}
+                      <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-blue-900">
+                        <span>지급 합계</span><span>{fmtKRW(payslipModalItem.grossPay)}</span>
+                      </div>
                     </div>
-                    {payslipModalItem.payType === "세금계산서" ? (
-                      <div className="flex justify-between"><span>부가가치세 (10%)</span><span className="font-mono font-bold text-blue-700">+{fmtKRW(payslipModalItem.vat)}</span></div>
-                    ) : (
-                      <>
-                        {payslipModalItem.np > 0 && <div className="flex justify-between"><span>국민연금 (4.5%)</span><span className="font-mono">{fmtKRW(payslipModalItem.np)}</span></div>}
-                        {payslipModalItem.hi > 0 && <div className="flex justify-between"><span>건강보험 (3.545%)</span><span className="font-mono">{fmtKRW(payslipModalItem.hi)}</span></div>}
-                        {payslipModalItem.ltc > 0 && <div className="flex justify-between"><span>장기요양보험</span><span className="font-mono">{fmtKRW(payslipModalItem.ltc)}</span></div>}
-                        {payslipModalItem.ei > 0 && <div className="flex justify-between"><span>고용보험 (0.9%)</span><span className="font-mono">{fmtKRW(payslipModalItem.ei)}</span></div>}
-                        <div className="flex justify-between"><span>소득세</span><span className="font-mono">{fmtKRW(payslipModalItem.incomeTax)}</span></div>
-                        <div className="flex justify-between"><span>지방소득세 (10%)</span><span className="font-mono">{fmtKRW(payslipModalItem.localTax)}</span></div>
-                        <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-rose-700">
-                          <span>공제 합계</span><span>{fmtKRW(payslipModalItem.totalDeduction)}</span>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
 
-                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
-                  <span className="text-sm font-black text-emerald-900">최종 차인지급액 (실지급액)</span>
-                  <span className="text-xl font-black text-emerald-700 font-mono">{fmtKRW(payslipModalItem.netPay)}</span>
+                    <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
+                      <div className="font-extrabold text-rose-700 border-b border-slate-100 pb-2">
+                        {payslipModalItem.payType === "세금계산서" ? "부가가치세 (VAT)" : "공제 내역"}
+                      </div>
+                      {payslipModalItem.payType === "세금계산서" ? (
+                        <div className="flex justify-between"><span>부가가치세 (10%)</span><span className="font-mono font-bold text-blue-700">+{fmtKRW(payslipModalItem.vat)}</span></div>
+                      ) : (
+                        <>
+                          {payslipModalItem.np > 0 && <div className="flex justify-between"><span>국민연금 (4.5%)</span><span className="font-mono">{fmtKRW(payslipModalItem.np)}</span></div>}
+                          {payslipModalItem.hi > 0 && <div className="flex justify-between"><span>건강보험 (3.545%)</span><span className="font-mono">{fmtKRW(payslipModalItem.hi)}</span></div>}
+                          {payslipModalItem.ltc > 0 && <div className="flex justify-between"><span>장기요양보험</span><span className="font-mono">{fmtKRW(payslipModalItem.ltc)}</span></div>}
+                          {payslipModalItem.ei > 0 && <div className="flex justify-between"><span>고용보험 (0.9%)</span><span className="font-mono">{fmtKRW(payslipModalItem.ei)}</span></div>}
+                          <div className="flex justify-between"><span>소득세</span><span className="font-mono">{fmtKRW(payslipModalItem.incomeTax)}</span></div>
+                          <div className="flex justify-between"><span>지방소득세 (10%)</span><span className="font-mono">{fmtKRW(payslipModalItem.localTax)}</span></div>
+                          <div className="flex justify-between pt-2 border-t border-slate-200 font-black text-rose-700">
+                            <span>공제 합계</span><span>{fmtKRW(payslipModalItem.totalDeduction)}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
+                    <span className="text-sm font-black text-emerald-900">최종 차인지급액 (실지급액)</span>
+                    <span className="text-xl font-black text-emerald-700 font-mono">{fmtKRW(payslipModalItem.netPay)}</span>
+                  </div>
                 </div>
 
                 {(() => {
@@ -8091,13 +8154,29 @@
                   );
                 })()}
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={isExportingPayslip}
+                    onClick={() => handleDownloadPayslipFile("jpg")}
+                    className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-extrabold"
+                  >
+                    {isExportingPayslip ? "생성중..." : "🖼️ JPG 이미지 다운로드"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExportingPayslip}
+                    onClick={() => handleDownloadPayslipFile("pdf")}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-extrabold"
+                  >
+                    {isExportingPayslip ? "생성중..." : "📄 PDF 파일 다운로드"}
+                  </button>
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="px-4 py-2 rounded-xl bg-slate-900 text-white font-extrabold"
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold"
                   >
-                    인쇄 / PDF 저장
+                    인쇄
                   </button>
                   <button
                     type="button"
