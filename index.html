@@ -679,6 +679,7 @@
       const isRemoteSyncingRef = useRef(false);
       const hasLoadedCloudRef = useRef(false);
       const lastSyncedSnapshotRef = useRef("");
+      const recentLocalSaveAtRef = useRef(0);
 
       const [nowTime, setNowTime] = useState(new Date());
       const todayStr = useMemo(() => nowTime.toISOString().slice(0, 10), [nowTime]);
@@ -813,6 +814,10 @@
 
         const applyRemotePayload = (data) => {
           if (!data) return;
+          // 방금 로컬에서 저장한 직후(3초 이내)에는 늦게 도착한 이전 원격 스냅샷이 덮어쓰지 않도록 보호
+          if (Date.now() - recentLocalSaveAtRef.current < 3000) {
+            return;
+          }
           isRemoteSyncingRef.current = true;
           if (Array.isArray(data.departments) && data.departments.length > 0) {
             const normalizedDepts = data.departments.map((d) => (d === "경영지원팀" ? "경영지원담당" : d));
@@ -2397,6 +2402,7 @@
         );
 
         const savedTarget = updatedEmployees.find((item) => item.id === emp.id);
+        recentLocalSaveAtRef.current = Date.now();
         isRemoteSyncingRef.current = true;
         hrEditingDirtyRef.current = false;
         setEmployees(updatedEmployees);
@@ -2404,6 +2410,70 @@
         if (maskRrnAfterSave) {
           setIsRrnUnlocked(false);
         }
+
+        // 저장 직후 localStorage 및 Firestore에 즉시 반영하여 일정 시간 뒤 원복되는 현상 방지
+        try {
+          const existingLocal = loadLocalState() || {};
+          localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({
+              ...existingLocal,
+              departments,
+              employees: updatedEmployees,
+              attendance,
+              approvals,
+              cards,
+              cardTxs,
+              vendorSettlements,
+              manualPayrollItems,
+              payrollAttachments,
+              payslipReceipts,
+              bankTxs,
+              employeeFiles,
+              auditLogs,
+            })
+          );
+        } catch (err) {}
+
+        const fb = window.__ENT_CLOUD__;
+        if (fb && fb.db && cloudUser) {
+          const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
+          const nextPayload = {
+            departments,
+            employees: updatedEmployees,
+            attendance,
+            approvals,
+            cards,
+            cardTxs,
+            vendorSettlements,
+            manualPayrollItems,
+            payrollAttachments,
+            payslipReceipts,
+            bankTxs,
+            employeeFiles,
+            auditLogs,
+            updatedAt: new Date().toISOString(),
+          };
+          lastSyncedSnapshotRef.current = JSON.stringify({
+            departments: nextPayload.departments,
+            employees: nextPayload.employees,
+            attendance: nextPayload.attendance,
+            approvals: nextPayload.approvals,
+            cards: nextPayload.cards,
+            cardTxs: nextPayload.cardTxs,
+            vendorSettlements: nextPayload.vendorSettlements,
+            manualPayrollItems: nextPayload.manualPayrollItems,
+            payrollAttachments: nextPayload.payrollAttachments,
+            payslipReceipts: nextPayload.payslipReceipts,
+            bankTxs: nextPayload.bankTxs,
+            employeeFiles: nextPayload.employeeFiles,
+            auditLogs: nextPayload.auditLogs,
+          });
+          fb.setDoc(sharedDocRef, nextPayload, { merge: true }).catch(() => {
+            showToast("클라우드 동기화 지연 중입니다. 로컬에는 저장되었습니다.", "error");
+          });
+        }
+
         addAuditLog(
           "직원관리",
           maskRrnAfterSave ? "급여·주민번호·입사일 수정 및 마스킹처리" : "급여·계좌·입사일·4대보험 저장",
@@ -2411,7 +2481,7 @@
         );
         setTimeout(() => {
           isRemoteSyncingRef.current = false;
-        }, 400);
+        }, 600);
         showToast(
           maskRrnAfterSave
             ? `[${emp.name}] 정보가 저장되고 주민등록번호가 마스킹처리 되었습니다.`
