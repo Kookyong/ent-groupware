@@ -1347,6 +1347,12 @@
         [employees]
       );
 
+      // 결재 참조(CC) 대상: ㈜이앤티 소속 전직원
+      const entReferenceCandidates = useMemo(
+        () => employees.filter((e) => e.status === "승인완료" && e.companyId !== "SP"),
+        [employees]
+      );
+
       // 열람 권한: 대표자는 전체 조회, 일반 직원은 해당 부서 결재내역 및 기안자·결재라인·참조자만 조회
       const canViewApprovalDoc = (doc) => {
         if (!doc) return false;
@@ -1671,6 +1677,22 @@
               if (d.id !== editingDocId) return d;
               const isRejectedResubmit = d.status === "반려" && d.drafterId === currentUser.id;
               const resolvedStatus = isRejectedResubmit ? nextStatus : d.status;
+              const nextComments = [...(d.comments || [])];
+              if (isRejectedResubmit) {
+                nextComments.push({
+                  actor: `${currentUser.name} ${currentUser.position || currentRole}`,
+                  action: "반려 후 재상신",
+                  text: newDocDrafterComment.trim() || "문서 수정 후 재상신되었습니다.",
+                  at: nowLabel,
+                });
+              } else if (newDocDrafterComment.trim() && newDocDrafterComment.trim() !== (d.drafterComment || "")) {
+                nextComments.push({
+                  actor: `${currentUser.name} ${currentUser.position || currentRole}`,
+                  action: isCeo ? "대표자 문서 수정" : "문서 수정",
+                  text: newDocDrafterComment.trim(),
+                  at: nowLabel,
+                });
+              }
               editedDoc = {
                 ...d,
                 companyId: comp,
@@ -1678,23 +1700,14 @@
                 title: newDocTitle.trim(),
                 amount,
                 status: resolvedStatus,
+                drafterDepartment: d.drafterDepartment || employees.find((emp) => emp.id === d.drafterId)?.department || "경영지원담당",
                 approverIds: selectedApproverIds,
                 referenceIds: selectedRefIds,
                 drafterComment: newDocDrafterComment.trim(),
                 damdangDecision: isRejectedResubmit ? null : d.damdangDecision,
                 ceoDecision: isRejectedResubmit ? null : d.ceoDecision,
                 details: updatedDetails,
-                comments: isRejectedResubmit
-                  ? [
-                      ...(d.comments || []),
-                      {
-                        actor: `${currentUser.name} ${currentUser.position || currentRole}`,
-                        action: "반려 후 재상신",
-                        text: newDocDrafterComment.trim() || "문서 수정 후 재상신되었습니다.",
-                        at: nowLabel,
-                      },
-                    ]
-                  : d.comments || [],
+                comments: nextComments,
               };
               return editedDoc;
             })
