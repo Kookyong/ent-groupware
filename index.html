@@ -1347,13 +1347,7 @@
         [employees]
       );
 
-      // 결재 참조 대상: ㈜이앤티 전직원
-      const entReferenceCandidates = useMemo(
-        () => employees.filter((e) => e.status === "승인완료" && e.companyId !== "SP"),
-        [employees]
-      );
-
-      // 열람 권한: 대표자는 전체 조회, 일반 직원은 기안자·승인자·참조자만 조회
+      // 열람 권한: 대표자는 전체 조회, 일반 직원은 해당 부서 결재내역 및 기안자·결재라인·참조자만 조회
       const canViewApprovalDoc = (doc) => {
         if (!doc) return false;
         if (isCeo) return true;
@@ -1361,7 +1355,14 @@
         if (doc.drafterId === currentUser.id) return true;
         if (Array.isArray(doc.approverIds) && doc.approverIds.includes(currentUser.id)) return true;
         if (Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id)) return true;
-        if (currentRole === "담당" && (!doc.approverIds || doc.approverIds.length === 0)) return true;
+        if (doc.damdangDecision?.empId === currentUser.id) return true;
+        if (doc.ceoDecision?.empId === currentUser.id) return true;
+
+        const myDept = String(currentUser?.department || "").trim();
+        const drafterEmp = employees.find((e) => e.id === doc.drafterId);
+        const docDept = String(doc.drafterDepartment || drafterEmp?.department || "").trim();
+        if (myDept && docDept && myDept === docDept) return true;
+
         return false;
       };
 
@@ -1717,6 +1718,7 @@
           drafterId: currentUser.id,
           drafterName: currentUser.name,
           drafterPosition: currentUser.position || currentRole,
+          drafterDepartment: currentUser.department || "경영지원담당",
           date: todayStr,
           status: nextStatus,
           amount,
