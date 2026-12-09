@@ -1961,30 +1961,26 @@
       const combinedAllCards = useMemo(() => {
         const map = new Map();
         employeeRegisteredCards.forEach((c) => {
-          const key = `${c.holderId}_${c.last4 || c.cardNo}`;
-          map.set(key, c);
-        });
-        cards.forEach((c) => {
-          const l4 = getCardLast4(c.cardNo);
-          const key = `${c.holderId}_${l4 || c.cardNo}`;
-          if (!map.has(key)) map.set(key, { ...c, last4: l4 });
+          const key = c.last4 || `${c.holderId}_${c.cardNo}`;
+          if (!map.has(key)) map.set(key, c);
         });
         return Array.from(map.values());
-      }, [employeeRegisteredCards, cards]);
+      }, [employeeRegisteredCards]);
 
       const cardLast4OwnerMap = useMemo(() => {
         const map = new Map();
         employeeRegisteredCards.forEach((c) => {
-          if (c.last4) map.set(c.last4, c);
+          if (c.last4 && !map.has(c.last4)) map.set(c.last4, c);
         });
         return map;
       }, [employeeRegisteredCards]);
 
       const resolvedCardTxs = useMemo(() => {
-        return cardTxs.map((tx) => {
-          const txLast4 = getCardLast4(tx.cardNo);
-          const linkedOwner = txLast4 ? cardLast4OwnerMap.get(txLast4) : null;
-          if (linkedOwner) {
+        return cardTxs
+          .map((tx) => {
+            const txLast4 = getCardLast4(tx.cardNo);
+            const linkedOwner = txLast4 ? cardLast4OwnerMap.get(txLast4) : null;
+            if (!linkedOwner) return null;
             return {
               ...tx,
               cardId: linkedOwner.id,
@@ -1995,9 +1991,8 @@
               cardBank: linkedOwner.bank || tx.cardBank,
               isEmpCardLinked: true,
             };
-          }
-          return tx;
-        });
+          })
+          .filter(Boolean);
       }, [cardTxs, cardLast4OwnerMap]);
 
       const visibleCards = useMemo(() => {
@@ -2218,9 +2213,9 @@
           const idxStatus = findIdx(["승인구분", "상태", "취소"]);
 
           const batchId = `batch-${Date.now()}`;
-          const newCardsToAdd = [];
           const parsedTxs = [];
-          const fallbackCard = combinedAllCards.find((c) => c.id === cardUploadTargetId) || combinedAllCards[0];
+          let skippedUnregisteredCount = 0;
+          const fallbackCard = combinedAllCards.find((c) => c.id === cardUploadTargetId) || null;
 
           for (let i = headerRowIdx + 1; i < rows2D.length; i += 1) {
             const cols = rows2D[i];
@@ -2240,23 +2235,11 @@
             let matchedCard = fallbackCard;
             if (cardUploadTargetId === "AUTO" || !matchedCard) {
               const last4 = getCardLast4(rawCardNo);
-              const found = [...combinedAllCards, ...newCardsToAdd].find(
-                (c) => last4 && getCardLast4(c.cardNo) === last4
-              );
-              if (found) {
-                matchedCard = found;
-              } else {
-                const createdCard = {
-                  id: `card-kb-${Date.now()}-${i}`,
-                  companyId: isCeo && selectedCompany !== "ALL" ? selectedCompany : "ENT",
-                  cardNo: normalizeCardNo(rawCardNo || `KB-${1000 + i}`),
-                  holderId: currentUser.id,
-                  holderName: currentUser.name,
-                  bank: "KB국민법인",
-                };
-                newCardsToAdd.push(createdCard);
-                matchedCard = createdCard;
-              }
+              matchedCard = last4 ? cardLast4OwnerMap.get(last4) || null : null;
+            }
+            if (!matchedCard) {
+              skippedUnregisteredCount += 1;
+              continue;
             }
 
             parsedTxs.push({
@@ -2279,13 +2262,25 @@
           }
 
           if (parsedTxs.length === 0) {
-            showToast("인식된 승인내역이 없습니다.", "error");
+            showToast(
+              skippedUnregisteredCount > 0
+                ? `직원관리에 등록된 카드번호와 일치하는 내역이 없습니다. (미등록 카드 ${skippedUnregisteredCount}건 제외)`
+                : "인식된 승인내역이 없습니다.",
+              "error"
+            );
             return;
           }
-          if (newCardsToAdd.length > 0) setCards((prev) => [...prev, ...newCardsToAdd]);
           setCardTxs((prev) => [...parsedTxs, ...prev]);
-          addAuditLog("법인카드", "승인내역서 업로드", `${file.name} (${parsedTxs.length}건) 업로드`);
-          showToast(`국민카드 승인내역 ${parsedTxs.length}건이 업로드되었습니다.`);
+          addAuditLog(
+            "법인카드",
+            "승인내역서 업로드",
+            `${file.name} (${parsedTxs.length}건 반영${skippedUnregisteredCount > 0 ? `, 미등록 ${skippedUnregisteredCount}건 제외` : ""})`
+          );
+          showToast(
+            skippedUnregisteredCount > 0
+              ? `등록 카드 ${parsedTxs.length}건 반영 완료 (미등록 카드 ${skippedUnregisteredCount}건 제외)`
+              : `국민카드 승인내역 ${parsedTxs.length}건이 업로드되었습니다.`
+          );
         } catch {
           showToast("파일 처리 중 오류가 발생했습니다.", "error");
         } finally {
