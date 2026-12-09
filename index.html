@@ -46,7 +46,7 @@
         setDoc,
         onSnapshot,
         signInAnonymously,
-        onAuthStateChanged
+        onAuthStateChanged,
       };
     } catch (e) {
       console.warn("Firebase init skipped:", e);
@@ -1394,14 +1394,14 @@
       );
 
       const canViewApprovalDoc = (doc) => {
-        if (!doc) return false;
+        if (!doc || typeof doc !== "object") return false;
         if (isCeo) return true;
-        if (!isVisibleCompany(doc.companyId)) return false;
         if (doc.drafterId === currentUser.id) return true;
         if (Array.isArray(doc.approverIds) && doc.approverIds.includes(currentUser.id)) return true;
         if (Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id)) return true;
         if (doc.damdangDecision?.empId === currentUser.id) return true;
         if (doc.ceoDecision?.empId === currentUser.id) return true;
+        if (!isVisibleCompany(doc.companyId || "ENT")) return false;
 
         const myDept = String(currentUser?.department || "").trim();
         const drafterEmp = employees.find((e) => e.id === doc.drafterId);
@@ -1666,10 +1666,28 @@
           refConfirmations: Array.isArray(doc.refConfirmations) ? doc.refConfirmations : [],
           comments: Array.isArray(doc.comments) ? doc.comments : [],
         };
-        setViewApprovalDoc(safeDoc);
-        if (safeDoc.referenceIds.includes(currentUser.id)) {
-          handleConfirmReferenceDoc(safeDoc);
+        if (
+          safeDoc.referenceIds.includes(currentUser.id) &&
+          !safeDoc.refConfirmations.some((r) => r && r.empId === currentUser.id)
+        ) {
+          const nowLabel = `${todayStr} ${nowTime.toTimeString().slice(0, 5)}`;
+          const entry = {
+            empId: currentUser.id,
+            name: currentUser.name,
+            position: currentUser.position || currentRole,
+            at: nowLabel,
+          };
+          safeDoc.refConfirmations = [...safeDoc.refConfirmations, entry];
+          setApprovals((prev) =>
+            prev.map((d) =>
+              d && d.id === safeDoc.id
+                ? { ...d, refConfirmations: [...(Array.isArray(d.refConfirmations) ? d.refConfirmations : []), entry] }
+                : d
+            )
+          );
+          addAuditLog("전자결재", "참조 확인", `[${safeDoc.docNo || safeDoc.id}] ${safeDoc.title || ""} 참조 열람 확인`);
         }
+        setViewApprovalDoc(safeDoc);
       };
 
       const handleSaveApproval = (e) => {
@@ -3849,7 +3867,7 @@
       // ============================================================================
       // 14. 로그인 후 메인 그룹웨어 렌더링
       // ============================================================================
-      const visibleApprovals = approvals.filter((d) => canViewApprovalDoc(d));
+      const visibleApprovals = (Array.isArray(approvals) ? approvals : []).filter((d) => canViewApprovalDoc(d));
 
       return (
         <div className="min-h-[100dvh] bg-[#F5F7FB] text-slate-800 flex flex-col antialiased overflow-x-hidden">
@@ -4994,7 +5012,19 @@
                             열람 가능한 전자결재 문서가 없습니다.
                           </div>
                         ) : (
-                          visibleApprovals.map((doc) => {
+                          visibleApprovals.map((rawItem, docIdx) => {
+                            if (!rawItem || typeof rawItem !== "object") return null;
+                            const doc = {
+                              ...rawItem,
+                              id: rawItem.id || `doc-safe-${docIdx}`,
+                              companyId: rawItem.companyId || "ENT",
+                              date: rawItem.date || todayStr,
+                              details: rawItem.details && typeof rawItem.details === "object" ? rawItem.details : {},
+                              approverIds: Array.isArray(rawItem.approverIds) ? rawItem.approverIds : [],
+                              referenceIds: Array.isArray(rawItem.referenceIds) ? rawItem.referenceIds : [],
+                              refConfirmations: Array.isArray(rawItem.refConfirmations) ? rawItem.refConfirmations : [],
+                              comments: Array.isArray(rawItem.comments) ? rawItem.comments : [],
+                            };
                             const drafterEmp = employees.find((e) => e.id === doc.drafterId);
                             const damdangEmp = doc.damdangDecision
                               ? employees.find((e) => e.id === doc.damdangDecision.empId)
@@ -8344,14 +8374,17 @@
           {/* 모달 P: 전자결재 본문 상세보기 & 참조 확인란 모달 */}
           {/* ==================================================================== */}
           {viewApprovalDoc && (() => {
-            const rawDoc = approvals.find((d) => d.id === viewApprovalDoc.id) || viewApprovalDoc;
-            if (!rawDoc) return null;
+            const rawDoc = (Array.isArray(approvals) ? approvals : []).find((d) => d && d.id === viewApprovalDoc.id) || viewApprovalDoc;
+            if (!rawDoc || typeof rawDoc !== "object") return null;
+            const rawDetails = rawDoc.details && typeof rawDoc.details === "object" ? rawDoc.details : {};
+            const safeItems = Array.isArray(rawDetails.items) ? rawDetails.items.filter((it) => it && typeof it === "object") : [];
             const doc = {
               ...rawDoc,
+              companyId: rawDoc.companyId || "ENT",
               date: rawDoc.date || todayStr,
-              details: rawDoc.details && typeof rawDoc.details === "object" ? rawDoc.details : {},
+              details: { ...rawDetails, items: safeItems },
               referenceIds: Array.isArray(rawDoc.referenceIds) ? rawDoc.referenceIds : [],
-              refConfirmations: Array.isArray(rawDoc.refConfirmations) ? rawDoc.refConfirmations : [],
+              refConfirmations: Array.isArray(rawDoc.refConfirmations) ? rawDoc.refConfirmations.filter(Boolean) : [],
             };
             const drafterEmp = employees.find((e) => e.id === doc.drafterId);
             const damdangEmp = doc.damdangDecision
