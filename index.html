@@ -93,7 +93,24 @@
 <body class="bg-[#F5F7FB] text-slate-800 antialiased">
   <div id="root"></div>
 
-  <script type="text/babel">
+  <script>
+    // Babel Standalone 500KB 초과 안내 로그(기능 무관 메시지) 콘솔 출력 억제
+    (function () {
+      const origError = console.error;
+      const origWarn = console.warn;
+      const isBabelSizeNote = (args) =>
+        args && typeof args[0] === "string" && args[0].includes("[BABEL] Note: The code generator has deoptimised");
+      console.error = function (...args) {
+        if (isBabelSizeNote(args)) return;
+        origError.apply(console, args);
+      };
+      console.warn = function (...args) {
+        if (isBabelSizeNote(args)) return;
+        origWarn.apply(console, args);
+      };
+    })();
+  </script>
+  <script type="text/babel" data-compact="false">
     const { useState, useEffect, useMemo, useRef } = React;
 
     // ============================================================================
@@ -1904,6 +1921,11 @@
       const [selectedTxIds, setSelectedTxIds] = useState([]);
       const [attachModalTxId, setAttachModalTxId] = useState(null);
       const [selectedCardFilter, setSelectedCardFilter] = useState("ALL");
+      const [cardHolderSelect, setCardHolderSelect] = useState("ALL");
+      const [expandedCardHolderKey, setExpandedCardHolderKey] = useState(null);
+      const [cardMonthFilter, setCardMonthFilter] = useState(() => currentMonthStr);
+      const [cardPage, setCardPage] = useState(1);
+      const CARD_PAGE_SIZE = 20;
       const [cardSearch, setCardSearch] = useState("");
       const [cardUploadTargetId, setCardUploadTargetId] = useState("AUTO");
       const [cardManualForm, setCardManualForm] = useState({
@@ -1916,21 +1938,18 @@
       });
       const kbCardFileInputRef = useRef(null);
 
-      // 직원관리에 등록된 개인별 법인카드 목록
       const employeeRegisteredCards = useMemo(() => {
         const list = [];
         employees.forEach((emp) => {
           (emp.corpCards || []).forEach((cc) => {
-            const normNo = normalizeCardNo(cc.cardNo);
+            const norm = normalizeCardNo(cc.cardNo);
             list.push({
-              id: cc.id || `empcard-${emp.id}-${normNo}`,
+              id: cc.id || `empcard-${emp.id}-${cc.cardNo}`,
               companyId: emp.companyId || "ENT",
-              cardNo: normNo,
-              rawCardNo: cc.cardNo || normNo,
+              cardNo: norm,
               last4: getCardLast4(cc.cardNo),
               holderId: emp.id,
               holderName: emp.name,
-              holderPosition: emp.position || emp.role || "",
               bank: cc.bank || "KB국민법인",
               isEmpLinked: true,
             });
@@ -1939,78 +1958,47 @@
         return list;
       }, [employees]);
 
-      // 전체 등록 카드 목록 (직원관리 등록 카드 우선 + 추가/업로드 카드 병합)
       const combinedAllCards = useMemo(() => {
         const map = new Map();
         employeeRegisteredCards.forEach((c) => {
-          const key = c.last4 ? `LAST4_${c.last4}` : `${c.holderId}_${c.cardNo}`;
+          const key = `${c.holderId}_${c.last4 || c.cardNo}`;
           map.set(key, c);
         });
         cards.forEach((c) => {
-          const normNo = normalizeCardNo(c.cardNo);
-          const last4 = getCardLast4(c.cardNo);
-          const key = last4 ? `LAST4_${last4}` : `${c.holderId}_${normNo}`;
-          if (!map.has(key)) {
-            map.set(key, {
-              ...c,
-              cardNo: normNo,
-              last4,
-            });
-          }
+          const l4 = getCardLast4(c.cardNo);
+          const key = `${c.holderId}_${l4 || c.cardNo}`;
+          if (!map.has(key)) map.set(key, { ...c, last4: l4 });
         });
         return Array.from(map.values());
       }, [employeeRegisteredCards, cards]);
 
-      // 직원관리 카드번호(끝 4자리) 기준으로 개인별 소유자 매칭 맵 생성
-      const cardOwnerByLast4Map = useMemo(() => {
+      const cardLast4OwnerMap = useMemo(() => {
         const map = new Map();
-        cards.forEach((c) => {
-          const last4 = getCardLast4(c.cardNo);
-          if (last4 && !map.has(last4)) {
-            map.set(last4, {
-              cardId: c.id,
-              cardNo: normalizeCardNo(c.cardNo),
-              companyId: c.companyId || "ENT",
-              holderId: c.holderId,
-              holderName: c.holderName,
-              bank: c.bank || "법인카드",
-            });
-          }
-        });
         employeeRegisteredCards.forEach((c) => {
-          if (c.last4) {
-            map.set(c.last4, {
-              cardId: c.id,
-              cardNo: c.cardNo,
-              companyId: c.companyId,
-              holderId: c.holderId,
-              holderName: c.holderName,
-              bank: c.bank,
-            });
-          }
+          if (c.last4) map.set(c.last4, c);
         });
         return map;
-      }, [employeeRegisteredCards, cards]);
+      }, [employeeRegisteredCards]);
 
-      // 모든 카드 승인내역에 직원관리 등록 카드번호 기준 소유자(holderId/holderName) 실시간 연동
       const resolvedCardTxs = useMemo(() => {
         return cardTxs.map((tx) => {
-          const last4 = getCardLast4(tx.cardNo);
-          const linkedOwner = last4 ? cardOwnerByLast4Map.get(last4) : null;
+          const txLast4 = getCardLast4(tx.cardNo);
+          const linkedOwner = txLast4 ? cardLast4OwnerMap.get(txLast4) : null;
           if (linkedOwner) {
             return {
               ...tx,
-              cardId: linkedOwner.cardId,
-              cardNo: linkedOwner.cardNo || normalizeCardNo(tx.cardNo),
+              cardId: linkedOwner.id,
+              cardNo: linkedOwner.cardNo || tx.cardNo,
               companyId: linkedOwner.companyId || tx.companyId,
               holderId: linkedOwner.holderId,
               holderName: linkedOwner.holderName,
+              cardBank: linkedOwner.bank || tx.cardBank,
               isEmpCardLinked: true,
             };
           }
           return tx;
         });
-      }, [cardTxs, cardOwnerByLast4Map]);
+      }, [cardTxs, cardLast4OwnerMap]);
 
       const visibleCards = useMemo(() => {
         if (isCeo) return combinedAllCards.filter((c) => isVisibleCompany(c.companyId));
@@ -2027,15 +2015,24 @@
         );
       }, [resolvedCardTxs, isCeo, currentUser.id, visibleCompanies, employeeRegisteredCards]);
 
+      const monthlyVisibleCardTxs = useMemo(() => {
+        if (!cardMonthFilter || cardMonthFilter === "ALL") return visibleCardTxs;
+        return visibleCardTxs.filter((t) => String(t.date || "").startsWith(cardMonthFilter));
+      }, [visibleCardTxs, cardMonthFilter]);
+
       const groupedVisibleCardsByHolder = useMemo(() => {
         const map = new Map();
         visibleCards.forEach((c) => {
           const holderKey = c.holderId || c.holderName || "미지정";
           if (!map.has(holderKey)) {
+            const empInfo = employees.find((e) => e.id === c.holderId);
             map.set(holderKey, {
               holderKey,
               holderId: c.holderId,
               holderName: c.holderName || "미지정",
+              holderPosition: empInfo?.position || empInfo?.role || "",
+              holderDept: empInfo?.department || "경영지원담당",
+              avatarData: empInfo?.avatarData || "",
               companyId: c.companyId || "ENT",
               cards: [],
             });
@@ -2043,11 +2040,16 @@
           map.get(holderKey).cards.push(c);
         });
         return Array.from(map.values());
-      }, [visibleCards]);
+      }, [visibleCards, employees]);
+
+      const filteredHolderGroups = useMemo(() => {
+        if (cardHolderSelect === "ALL") return groupedVisibleCardsByHolder;
+        return groupedVisibleCardsByHolder.filter((g) => g.holderKey === cardHolderSelect);
+      }, [groupedVisibleCardsByHolder, cardHolderSelect]);
 
       const filteredCardTxs = useMemo(() => {
         const q = cardSearch.trim().toLowerCase();
-        return visibleCardTxs.filter((tx) => {
+        return monthlyVisibleCardTxs.filter((tx) => {
           const txLast4 = getCardLast4(tx.cardNo);
           let matchCard = true;
           if (selectedCardFilter === "ALL") {
@@ -2079,7 +2081,11 @@
             (tx.cardNo || "").toLowerCase().includes(q);
           return matchCard && matchQuery;
         });
-      }, [visibleCardTxs, selectedCardFilter, cardSearch, visibleCards, groupedVisibleCardsByHolder]);
+      }, [monthlyVisibleCardTxs, selectedCardFilter, cardSearch, visibleCards, groupedVisibleCardsByHolder]);
+
+      useEffect(() => {
+        setCardPage(1);
+      }, [selectedCardFilter, cardMonthFilter, cardSearch, expandedCardHolderKey, cardHolderSelect]);
 
       const handleAttachCardFiles = (txId, fileList) => {
         if (!fileList || fileList.length === 0) return;
@@ -2105,20 +2111,9 @@
         const comp = isCeo ? cardManualForm.companyId : "ENT";
         const cardNoLabel = normalizeCardNo(cardManualForm.cardNo) || "법인카드-직접입력";
         const last4 = getCardLast4(cardNoLabel);
-        const linkedOwner = last4 ? cardOwnerByLast4Map.get(last4) : null;
-        let targetCard = linkedOwner
-          ? {
-              id: linkedOwner.cardId,
-              companyId: linkedOwner.companyId,
-              cardNo: linkedOwner.cardNo,
-              holderId: linkedOwner.holderId,
-              holderName: linkedOwner.holderName,
-              bank: linkedOwner.bank,
-            }
-          : combinedAllCards.find(
-              (c) => (last4 && getCardLast4(c.cardNo) === last4) || c.cardNo === cardNoLabel
-            );
-
+        let targetCard = combinedAllCards.find(
+          (c) => (last4 && getCardLast4(c.cardNo) === last4) || c.cardNo === cardNoLabel
+        );
         if (!targetCard) {
           targetCard = {
             id: `card-man-${Date.now()}`,
@@ -2147,17 +2142,9 @@
           },
           ...prev,
         ]);
-        addAuditLog(
-          "법인카드",
-          "사용내역 등록",
-          `[${targetCard.holderName}] ${cardManualForm.merchant.trim()} ${fmtKRW(amt)}`
-        );
+        addAuditLog("법인카드", "사용내역 등록", `${cardManualForm.merchant.trim()} ${fmtKRW(amt)}`);
         setCardManualForm((prev) => ({ ...prev, merchant: "", amount: "" }));
-        showToast(
-          linkedOwner
-            ? `[${linkedOwner.holderName}]님 등록 카드(${linkedOwner.cardNo})로 자동 연동 등록되었습니다.`
-            : "법인카드 사용내역이 등록되었습니다."
-        );
+        showToast("법인카드 사용내역이 등록되었습니다.");
       };
 
       const handleCreateCardApproval = () => {
@@ -2239,31 +2226,23 @@
             const cols = rows2D[i];
             if (cols.length < 2) continue;
             const statusVal = idxStatus >= 0 ? cols[idxStatus] : "";
-            if (statusVal.includes("취소")) continue;
+            const rawAmt = idxAmount >= 0 ? cols[idxAmount] : cols[3] || cols[cols.length - 1];
+            const parsedNum = Number(String(rawAmt || "0").replace(/[^0-9.-]/g, "")) || 0;
+            const isCanceled = statusVal.includes("취소") || parsedNum < 0;
 
             const date = normalizeCardDate(idxDate >= 0 ? cols[idxDate] : cols[0]);
             const rawCardNo = idxCard >= 0 ? cols[idxCard] : "";
             const merchant = (idxMerchant >= 0 ? cols[idxMerchant] : cols[2]) || "국민카드 가맹점";
-            const rawAmt = idxAmount >= 0 ? cols[idxAmount] : cols[3] || cols[cols.length - 1];
-            const amount = Math.abs(Number(String(rawAmt || "0").replace(/[^0-9.-]/g, "")) || 0);
-            if (amount <= 0) continue;
+            const absAmount = Math.abs(parsedNum);
+            if (absAmount === 0) continue;
+            const amount = isCanceled ? -absAmount : absAmount;
 
             let matchedCard = fallbackCard;
             if (cardUploadTargetId === "AUTO" || !matchedCard) {
               const last4 = getCardLast4(rawCardNo);
-              const linkedOwner = last4 ? cardOwnerByLast4Map.get(last4) : null;
-              const found = linkedOwner
-                ? {
-                    id: linkedOwner.cardId,
-                    companyId: linkedOwner.companyId,
-                    cardNo: linkedOwner.cardNo,
-                    holderId: linkedOwner.holderId,
-                    holderName: linkedOwner.holderName,
-                    bank: linkedOwner.bank,
-                  }
-                : [...combinedAllCards, ...newCardsToAdd].find(
-                    (c) => last4 && getCardLast4(c.cardNo) === last4
-                  );
+              const found = [...combinedAllCards, ...newCardsToAdd].find(
+                (c) => last4 && getCardLast4(c.cardNo) === last4
+              );
               if (found) {
                 matchedCard = found;
               } else {
@@ -2293,6 +2272,7 @@
               merchant,
               category: classifyCardCategory(merchant, idxCat >= 0 ? cols[idxCat] : ""),
               amount,
+              isCanceled,
               receipts: [],
               approvalLinked: false,
             });
@@ -2305,7 +2285,7 @@
           if (newCardsToAdd.length > 0) setCards((prev) => [...prev, ...newCardsToAdd]);
           setCardTxs((prev) => [...parsedTxs, ...prev]);
           addAuditLog("법인카드", "승인내역서 업로드", `${file.name} (${parsedTxs.length}건) 업로드`);
-          showToast(`국민카드 승인내역 ${parsedTxs.length}건이 직원별 등록 카드번호와 자동 연동되어 업로드되었습니다.`);
+          showToast(`국민카드 승인내역 ${parsedTxs.length}건이 업로드되었습니다.`);
         } catch {
           showToast("파일 처리 중 오류가 발생했습니다.", "error");
         } finally {
@@ -2327,6 +2307,7 @@
         setCards([]);
         setSelectedTxIds([]);
         setSelectedCardFilter("ALL");
+        setExpandedCardHolderKey(null);
         addAuditLog("법인카드", "법인카드 내역 초기화", "전체 카드 사용내역 초기화");
         showToast("법인카드 사용내역이 전체 초기화되었습니다.");
       };
@@ -2371,7 +2352,7 @@
       const [newEmpCardBank, setNewEmpCardBank] = useState(CARD_ISSUERS[0]);
       const [newEmpCardNo, setNewEmpCardNo] = useState("");
       const [hrPayrollForm, setHrPayrollForm] = useState({
-        joinDate: "",
+        joinDate: "2023-01-02",
         rrn: "",
         payType: "근로소득",
         bank: "기업은행",
@@ -2408,7 +2389,7 @@
         loadedHrEmpIdRef.current = target.id;
         hrEditingDirtyRef.current = false;
         setHrPayrollForm({
-          joinDate: target.joinDate && target.joinDate !== "-" ? target.joinDate : todayStr,
+          joinDate: target.joinDate || todayStr,
           rrn: target.rrn && target.rrn !== "-" ? target.rrn : "",
           payType: target.payType || "근로소득",
           bank: target.bank && target.bank !== "-" ? target.bank : "기업은행",
@@ -2507,7 +2488,14 @@
                 carAllowance: Number(next.carAllowance) || 0,
                 fixedOvertimeAllowance: Number(next.fixedOvertimeAllowance) || 0,
                 incentive: Number(next.incentive) || 0,
-                useCustomInsurance: false,
+                useCustomInsurance: Boolean(next.useCustomInsurance),
+                customNp: Number(next.np) || 0,
+                customHi: Number(next.hi) || 0,
+                customLtc: Number(next.ltc) || 0,
+                customEi: Number(next.ei) || 0,
+                customIncomeTax: next.useCustomTax ? Number(next.incomeTax) || 0 : "",
+                customLocalTax: next.useCustomTax ? Number(next.localTax) || 0 : "",
+                yearEndTax: Number(next.yearEndTax) || 0,
               },
               attendance
             );
@@ -2526,7 +2514,7 @@
         });
       };
 
-      const handleSaveHrPayroll = (e, emp, maskRrnAfterSave = false) => {
+      const handleSaveHrPayroll = (e, emp, autoMaskAfterSave = false) => {
         if (e && e.preventDefault) e.preventDefault();
         if (!isAdminOrCeo || !emp) {
           showToast("직원 급여내역 수정은 대표 또는 담당 권한만 가능합니다.", "error");
@@ -2536,14 +2524,17 @@
         const dailyRate = Number(hrPayrollForm.dailyRate) || 0;
         const workDays = Number(hrPayrollForm.workDays) || 0;
         const computedBase = payType === "일용근로" ? dailyRate * workDays : Number(hrPayrollForm.basePay) || 0;
-        const canSaveRrn = isRrnUnlocked || !emp.rrn || emp.rrn === "-";
+        const nextRrn =
+          isRrnUnlocked || !emp.rrn || emp.rrn === "-"
+            ? (hrPayrollForm.rrn || "").trim()
+            : emp.rrn;
 
         const updatedEmployees = employees.map((item) =>
           item.id === emp.id
             ? {
                 ...item,
                 joinDate: (hrPayrollForm.joinDate || "").trim() || item.joinDate || todayStr,
-                rrn: canSaveRrn ? (hrPayrollForm.rrn || "").trim() : item.rrn,
+                rrn: nextRrn,
                 payType,
                 bank: (hrPayrollForm.bank || "").trim() || "기업은행",
                 account: (hrPayrollForm.account || "").trim(),
@@ -2563,10 +2554,8 @@
                 customHi: payType === "근로소득" ? Number(hrPayrollForm.hi) || 0 : 0,
                 customLtc: payType === "근로소득" ? Number(hrPayrollForm.ltc) || 0 : 0,
                 customEi: payType === "근로소득" ? Number(hrPayrollForm.ei) || 0 : 0,
-                customIncomeTax:
-                  payType === "근로소득" && hrPayrollForm.useCustomTax ? Number(hrPayrollForm.incomeTax) || 0 : "",
-                customLocalTax:
-                  payType === "근로소득" && hrPayrollForm.useCustomTax ? Number(hrPayrollForm.localTax) || 0 : "",
+                customIncomeTax: payType === "근로소득" ? Number(hrPayrollForm.incomeTax) || 0 : "",
+                customLocalTax: payType === "근로소득" ? Number(hrPayrollForm.localTax) || 0 : "",
                 yearEndTax: payType === "근로소득" ? Number(hrPayrollForm.yearEndTax) || 0 : 0,
               }
             : item
@@ -2574,33 +2563,17 @@
 
         const savedTarget = updatedEmployees.find((item) => item.id === emp.id);
         recentLocalSaveAtRef.current = Date.now();
-        isRemoteSyncingRef.current = true;
         hrEditingDirtyRef.current = false;
         setEmployees(updatedEmployees);
         if (savedTarget) syncHrFormFromEmp(savedTarget);
-        if (maskRrnAfterSave) {
-          setIsRrnUnlocked(false);
-        }
 
         try {
-          const existingLocal = loadLocalState() || {};
+          const rawLocal = loadLocalState() || {};
           localStorage.setItem(
             STORAGE_KEY,
             JSON.stringify({
-              ...existingLocal,
-              departments,
+              ...rawLocal,
               employees: updatedEmployees,
-              attendance,
-              approvals,
-              cards,
-              cardTxs,
-              vendorSettlements,
-              manualPayrollItems,
-              payrollAttachments,
-              payslipReceipts,
-              bankTxs,
-              employeeFiles,
-              auditLogs,
             })
           );
         } catch (err) {}
@@ -2608,54 +2581,24 @@
         const fb = window.__ENT_CLOUD__;
         if (fb && fb.db && cloudUser) {
           const sharedDocRef = fb.doc(fb.db, "artifacts", "ent-groupware-93ced", "public", "data", "workspace", "main_state");
-          const nextPayload = {
-            departments,
-            employees: updatedEmployees,
-            attendance,
-            approvals,
-            cards,
-            cardTxs,
-            vendorSettlements,
-            manualPayrollItems,
-            payrollAttachments,
-            payslipReceipts,
-            bankTxs,
-            employeeFiles,
-            auditLogs,
-            updatedAt: new Date().toISOString(),
-          };
-          lastSyncedSnapshotRef.current = JSON.stringify({
-            departments: nextPayload.departments,
-            employees: nextPayload.employees,
-            attendance: nextPayload.attendance,
-            approvals: nextPayload.approvals,
-            cards: nextPayload.cards,
-            cardTxs: nextPayload.cardTxs,
-            vendorSettlements: nextPayload.vendorSettlements,
-            manualPayrollItems: nextPayload.manualPayrollItems,
-            payrollAttachments: nextPayload.payrollAttachments,
-            payslipReceipts: nextPayload.payslipReceipts,
-            bankTxs: nextPayload.bankTxs,
-            employeeFiles: nextPayload.employeeFiles,
-            auditLogs: nextPayload.auditLogs,
-          });
-          fb.setDoc(sharedDocRef, nextPayload, { merge: true }).catch(() => {
-            showToast("클라우드 동기화 지연 중입니다. 로컬에는 저장되었습니다.", "error");
-          });
+          fb.setDoc(
+            sharedDocRef,
+            {
+              employees: updatedEmployees,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ).catch(() => {});
         }
 
-        addAuditLog(
-          "직원관리",
-          maskRrnAfterSave ? "급여·주민번호·입사일 수정 및 마스킹처리" : "급여·계좌·입사일·4대보험 저장",
-          `[${emp.name}] 입사일(${savedTarget?.joinDate || "-"}) · 급여(${payType}) · 계좌 저장`
-        );
-        setTimeout(() => {
-          isRemoteSyncingRef.current = false;
-        }, 600);
+        if (autoMaskAfterSave) {
+          setIsRrnUnlocked(false);
+        }
+        addAuditLog("직원관리", "급여·계좌·입사일 수정", `[${emp.name}] 급여(${payType}) 및 계좌·공제 정보 저장`);
         showToast(
-          maskRrnAfterSave
-            ? `[${emp.name}] 정보가 저장되고 주민등록번호가 마스킹처리 되었습니다.`
-            : `[${emp.name}] 급여 · 계좌 · 입사일 · 4대보험 내용이 저장되었습니다.`
+          autoMaskAfterSave
+            ? `[${emp.name}] 저장 및 주민등록번호 마스킹처리가 완료되었습니다.`
+            : `[${emp.name}] 급여 · 계좌 · 입사일 · 공제 내역이 저장되었습니다.`
         );
       };
 
@@ -2819,7 +2762,7 @@
       };
 
       // ============================================================================
-      // 9. 월별 급여 · 정산 명세서 (JPG/PDF 다운로드) & 통장 · 손익계산
+      // 9. 월별 급여 · 정산 명세서 & 통장 · 손익계산
       // ============================================================================
       const [payrollMonth, setPayrollMonth] = useState(() => currentMonthStr);
       const [payslipModalItem, setPayslipModalItem] = useState(null);
@@ -2850,7 +2793,6 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            addAuditLog("급여·정산", "명세서 JPG 다운로드", `${safeName}.jpg`);
             showToast(`${safeName}.jpg 파일이 다운로드되었습니다.`);
           } else {
             const jspdfLib = window.jspdf;
@@ -2870,7 +2812,6 @@
             const offsetX = (pageWidth - finalW) / 2;
             pdf.addImage(imgData, "JPEG", offsetX, margin, finalW, finalH);
             pdf.save(`${safeName}.pdf`);
-            addAuditLog("급여·정산", "명세서 PDF 다운로드", `${safeName}.pdf`);
             showToast(`${safeName}.pdf 파일이 다운로드되었습니다.`);
           }
         } catch (err) {
@@ -2883,18 +2824,17 @@
       const isPayslipOwnerOrLinked = (item) => {
         if (!item) return false;
         if (item.id === currentUser.id) return true;
-        const curLoginId = String(currentUser?.loginId || "").trim().toLowerCase();
-        const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[curLoginId];
-        if (!linkedSpLoginId || item.companyId !== "SP") return false;
-        const itemLoginId = String(item.loginId || "").trim().toLowerCase();
-        if (itemLoginId) return itemLoginId === linkedSpLoginId;
-        return String(item.name || "").trim() === String(currentUser?.name || "").trim();
+        const myLoginLower = (currentUser?.loginId || "").trim().toLowerCase();
+        const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[myLoginLower];
+        if (!linkedSpLoginId) return false;
+        const targetEmp = employees.find((e) => e.id === item.id);
+        return (targetEmp?.loginId || "").trim().toLowerCase() === linkedSpLoginId;
       };
 
       const recordPayslipRead = (item, explicitConfirm = false) => {
         if (!item) return;
-        const isOwner = isPayslipOwnerOrLinked(item);
-        if (!isOwner && !explicitConfirm) return;
+        const isOwnerOrLinked = isPayslipOwnerOrLinked(item);
+        if (!isOwnerOrLinked && !explicitConfirm) return;
         const key = `${payrollMonth}_${item.id}`;
         const timestamp = `${todayStr} ${nowTime.toTimeString().slice(0, 5)}`;
         setPayslipReceipts((prev) => {
@@ -2911,8 +2851,8 @@
             },
           };
         });
-        if (explicitConfirm) {
-          showToast(`${payrollMonth}월 급여명세서 확인 완료가 기록되었습니다.`);
+        if (explicitConfirm || isOwnerOrLinked) {
+          showToast(`${payrollMonth}월 [${item.name}] 명세서 확인 완료가 기록되었습니다.`);
         }
       };
 
@@ -3080,10 +3020,7 @@
       const allPayrollItems = useMemo(() => {
         const autoItems = employees
           .filter((e) => e.status === "승인완료")
-          .map((e) => ({
-            ...calculatePayrollItem(e, attendance, payrollMonth),
-            loginId: e.loginId || "",
-          }));
+          .map((e) => calculatePayrollItem(e, attendance, payrollMonth));
 
         const manualConverted = manualPayrollItems
           .filter((m) => !m.month || m.month === payrollMonth)
@@ -3099,7 +3036,6 @@
 
             return {
               id: m.id,
-              loginId: "",
               companyId: m.companyId,
               name: m.name,
               role: "수기정산",
@@ -3139,46 +3075,36 @@
       }, [employees, attendance, manualPayrollItems, payrollMonth]);
 
       const visiblePayrollItems = useMemo(() => {
-        const curLoginId = String(currentUser?.loginId || "").trim().toLowerCase();
-        const curName = String(currentUser?.name || "").trim();
+        const loginIdLower = (currentUser?.loginId || "").trim().toLowerCase();
+        const empById = new Map(employees.map((e) => [e.id, e]));
 
-        const isSharedSpMember = (item) => {
-          if (item.companyId !== "SP") return false;
-          const itemLoginId = String(item.loginId || "").trim().toLowerCase();
-          return (
-            SP_SELF_ONLY_LOGIN_IDS.includes(itemLoginId) ||
-            ENT_SHARED_PAYROLL_NAMES.includes(String(item.name || "").trim())
-          );
-        };
-
-        if (
-          currentUser?.companyId === "SP" &&
-          (SP_SELF_ONLY_LOGIN_IDS.includes(curLoginId) || ENT_SHARED_PAYROLL_NAMES.includes(curName))
-        ) {
-          return allPayrollItems.filter((i) => i.id === currentUser.id);
-        }
-
-        const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[curLoginId];
-        if (linkedSpLoginId) {
+        if (isCeo) {
+          const isEntView = selectedCompany === "ENT";
           return allPayrollItems.filter((i) => {
-            if (i.id === currentUser.id) return true;
-            if (i.companyId !== "SP") return false;
-            const itemLoginId = String(i.loginId || "").trim().toLowerCase();
-            if (itemLoginId) return itemLoginId === linkedSpLoginId;
-            return String(i.name || "").trim() === curName;
+            if (isVisibleCompany(i.companyId)) return true;
+            if (isEntView && i.companyId === "SP" && ENT_SHARED_PAYROLL_NAMES.includes((i.name || "").trim())) {
+              return true;
+            }
+            return false;
           });
         }
 
-        if (isCeo) {
-          return allPayrollItems.filter(
-            (i) => isVisibleCompany(i.companyId) || (selectedCompany === "ENT" && isSharedSpMember(i))
-          );
+        if (SP_SELF_ONLY_LOGIN_IDS.includes(loginIdLower) || currentUser?.companyId === "SP") {
+          return allPayrollItems.filter((i) => i.id === currentUser.id);
         }
-        if (currentUser?.companyId === "ENT" && currentRole === "담당") {
-          return allPayrollItems.filter((i) => i.companyId === "ENT" || isSharedSpMember(i));
+
+        if (Object.prototype.hasOwnProperty.call(ENT_SP_PAYROLL_LINK_MAP, loginIdLower)) {
+          const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[loginIdLower];
+          return allPayrollItems.filter((i) => {
+            if (i.id === currentUser.id) return true;
+            const targetEmp = empById.get(i.id);
+            const targetLogin = (targetEmp?.loginId || "").trim().toLowerCase();
+            return i.companyId === "SP" && targetLogin === linkedSpLoginId;
+          });
         }
+
         return allPayrollItems.filter((i) => i.id === currentUser.id);
-      }, [allPayrollItems, isCeo, currentRole, currentUser, visibleCompanies, selectedCompany]);
+      }, [allPayrollItems, employees, isCeo, currentUser, selectedCompany, visibleCompanies]);
 
       const [bankUploadCompany, setBankUploadCompany] = useState("ENT");
       const [bankSearch, setBankSearch] = useState("");
@@ -3349,8 +3275,6 @@
           joinDate: todayStr,
           payType: signupForm.payType,
           basePay: Number(signupForm.basePay) || 0,
-          bizOtherPay: 0,
-          bizOvertimePay: 0,
           mealAllowance: 0,
           positionAllowance: 0,
           carAllowance: 0,
@@ -5282,9 +5206,11 @@
                   <div className="space-y-6">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70">
                       <div>
-                        <h1 className="text-xl font-black text-slate-900 tracking-tight">법인카드 · 국민카드 승인내역서 관리</h1>
+                        <h1 className="text-xl font-black text-slate-900 tracking-tight">
+                          법인카드 대시보드 · 승인내역 관리 ({cardMonthFilter === "ALL" ? "전체 기간" : `${cardMonthFilter}월`})
+                        </h1>
                         <p className="text-xs text-slate-500">
-                          직원관리에 등록된 개인별 카드번호를 기준으로 사용내역이 자동 연동되며, 영수증 첨부 및 지출결의 상신을 지원합니다.
+                          직원별·월별로 법인카드 사용 현황을 대시보드로 확인하고, 직원 카드를 클릭하면 상세 내역이 아래로 펼쳐집니다.
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -5292,7 +5218,7 @@
                           <button
                             type="button"
                             onClick={handleDeleteSelectedCardTxs}
-                            className="px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold"
+                            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold"
                           >
                             선택 삭제 ({selectedTxIds.length}건)
                           </button>
@@ -5301,7 +5227,7 @@
                           <button
                             type="button"
                             onClick={handleResetAllCardData}
-                            className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-extrabold"
+                            className="px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-extrabold"
                           >
                             전체 초기화
                           </button>
@@ -5309,12 +5235,144 @@
                         <button
                           type="button"
                           onClick={handleCreateCardApproval}
-                          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold"
+                          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold"
                         >
                           선택 내역 지출결의 상신 ({selectedTxIds.length}건)
                         </button>
                       </div>
                     </div>
+
+                    {/* 직원별 · 월별 조회 컨트롤 바 */}
+                    <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl font-bold">
+                          <span className="text-slate-500">직원별 조회:</span>
+                          <select
+                            value={cardHolderSelect}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setCardHolderSelect(nextVal);
+                              if (nextVal === "ALL") {
+                                setExpandedCardHolderKey(null);
+                                setSelectedCardFilter("ALL");
+                              } else {
+                                setExpandedCardHolderKey(nextVal);
+                                setSelectedCardFilter(`HOLDER:${nextVal}`);
+                              }
+                            }}
+                            className="font-extrabold text-slate-900 bg-transparent focus:outline-none"
+                          >
+                            <option value="ALL">전체 직원 ({groupedVisibleCardsByHolder.length}명)</option>
+                            {groupedVisibleCardsByHolder.map((g) => (
+                              <option key={g.holderKey} value={g.holderKey}>
+                                {g.holderName} {g.holderPosition ? `(${g.holderPosition})` : ""} · 보유 {g.cards.length}장
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl font-bold">
+                          <span className="text-slate-500">월별 조회:</span>
+                          <input
+                            type="month"
+                            value={cardMonthFilter === "ALL" ? currentMonthStr : cardMonthFilter}
+                            onChange={(e) => setCardMonthFilter(e.target.value || "ALL")}
+                            className="font-mono font-black text-sky-700 bg-transparent focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setCardMonthFilter(cardMonthFilter === "ALL" ? currentMonthStr : "ALL")}
+                            className={`ml-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                              cardMonthFilter === "ALL"
+                                ? "bg-slate-900 text-white"
+                                : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                            }`}
+                          >
+                            {cardMonthFilter === "ALL" ? "전체월 선택됨" : "전체월 보기"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {expandedCardHolderKey && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpandedCardHolderKey(null);
+                              setSelectedCardFilter("ALL");
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold"
+                          >
+                            ▲ 상세 모두 접기
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 대시보드 요약 KPI 카드 4종 */}
+                    {(() => {
+                      const targetScopeTxs =
+                        cardHolderSelect === "ALL"
+                          ? monthlyVisibleCardTxs
+                          : monthlyVisibleCardTxs.filter((t) => {
+                              const grp = groupedVisibleCardsByHolder.find((g) => g.holderKey === cardHolderSelect);
+                              const cIds = new Set((grp?.cards || []).map((c) => c.id));
+                              const l4s = new Set((grp?.cards || []).map((c) => getCardLast4(c.cardNo)).filter(Boolean));
+                              return (
+                                t.holderId === cardHolderSelect ||
+                                cIds.has(t.cardId) ||
+                                (getCardLast4(t.cardNo) && l4s.has(getCardLast4(t.cardNo)))
+                              );
+                            });
+                      const scopeSum = targetScopeTxs.reduce((s, t) => s + t.amount, 0);
+                      const linkedCount = targetScopeTxs.filter((t) => t.approvalLinked).length;
+                      const unlinkedSum = targetScopeTxs
+                        .filter((t) => !t.approvalLinked)
+                        .reduce((s, t) => s + t.amount, 0);
+                      const cardCountScope = filteredHolderGroups.reduce((s, g) => s + g.cards.length, 0);
+
+                      return (
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+                          <div className="bg-gradient-to-br from-sky-600 to-blue-700 text-white p-4 rounded-2xl shadow-sm">
+                            <div className="text-sky-100 font-bold">
+                              {cardMonthFilter === "ALL" ? "누적 사용총액" : `${cardMonthFilter}월 사용총액`}
+                            </div>
+                            <div className="text-lg font-black mt-1.5 font-mono">{fmtKRW(scopeSum)}</div>
+                            <div className="text-[11px] text-sky-100 mt-0.5">
+                              {cardHolderSelect === "ALL"
+                                ? `전체 ${filteredHolderGroups.length}명 기준`
+                                : `${filteredHolderGroups[0]?.holderName || ""} 개인 기준`}
+                            </div>
+                          </div>
+
+                          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                            <div className="text-slate-500 font-bold">승인 건수 / 건당 평균</div>
+                            <div className="text-lg font-black text-slate-900 mt-1.5 font-mono">
+                              {targetScopeTxs.length}건
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                              평균 {fmtKRW(targetScopeTxs.length > 0 ? scopeSum / targetScopeTxs.length : 0)}
+                            </div>
+                          </div>
+
+                          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                            <div className="text-slate-500 font-bold">지출결의 미상신 잔액</div>
+                            <div className="text-lg font-black text-amber-600 mt-1.5 font-mono">{fmtKRW(unlinkedSum)}</div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              상신완료 {linkedCount}건 / 미상신 {targetScopeTxs.length - linkedCount}건
+                            </div>
+                          </div>
+
+                          <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                            <div className="text-slate-500 font-bold">등록 법인카드 현황</div>
+                            <div className="text-lg font-black text-indigo-700 mt-1.5 font-mono">
+                              {filteredHolderGroups.length}명 · {cardCountScope}장
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">직원관리 등록 카드 실시간 연동</div>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {isCeo && (
                       <div className="bg-sky-50/80 border border-sky-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
@@ -5380,18 +5438,13 @@
                         onChange={(e) => setCardManualForm({ ...cardManualForm, date: e.target.value })}
                         className="px-3 py-2 rounded-xl border border-slate-200"
                       />
-                      <select
+                      <input
+                        type="text"
                         value={cardManualForm.cardNo}
                         onChange={(e) => setCardManualForm({ ...cardManualForm, cardNo: e.target.value })}
-                        className="px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold bg-white"
-                      >
-                        <option value="">등록 카드번호 선택</option>
-                        {visibleCards.map((c) => (
-                          <option key={c.id} value={c.cardNo}>
-                            {c.holderName} · {c.bank} ({c.cardNo})
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="카드번호 끝4자리"
+                        className="px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                      />
                       <input
                         type="text"
                         value={cardManualForm.merchant}
@@ -5425,233 +5478,399 @@
                       </div>
                     </form>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedCardFilter("ALL")}
-                        className={`p-4 rounded-2xl border text-left transition ${
-                          selectedCardFilter === "ALL"
-                            ? "bg-slate-900 text-white border-slate-900"
-                            : "bg-white border-slate-200/80"
-                        }`}
-                      >
-                        <div className="font-bold opacity-80">
-                          전체 보유 카드 ({groupedVisibleCardsByHolder.length}명 · {visibleCards.length}장)
+                    <div className="space-y-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div className="font-black text-slate-800 text-sm">
+                          직원별 법인카드 사용 현황 대시보드 ({filteredHolderGroups.length}명)
                         </div>
-                        <div className="text-lg font-black mt-1 font-mono">
-                          {fmtKRW(visibleCardTxs.reduce((s, t) => s + t.amount, 0))}
-                        </div>
-                      </button>
-                      {groupedVisibleCardsByHolder.map((grp) => {
-                        const holderFilterKey = `HOLDER:${grp.holderKey}`;
-                        const isHolderActive = selectedCardFilter === holderFilterKey;
-                        const hasSingleCardActive = grp.cards.some((c) => selectedCardFilter === c.id);
-                        const holderCardIds = new Set(grp.cards.map((c) => c.id));
-                        const holderLast4Set = new Set(grp.cards.map((c) => getCardLast4(c.cardNo)).filter(Boolean));
-                        const holderTotalSum = visibleCardTxs
-                          .filter(
-                            (t) =>
-                              t.holderId === grp.holderId ||
-                              holderCardIds.has(t.cardId) ||
-                              (getCardLast4(t.cardNo) && holderLast4Set.has(getCardLast4(t.cardNo)))
-                          )
-                          .reduce((s, t) => s + t.amount, 0);
-
-                        return (
-                          <div
-                            key={grp.holderKey}
-                            onClick={() => setSelectedCardFilter(isHolderActive ? "ALL" : holderFilterKey)}
-                            className={`p-4 rounded-2xl border text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
-                              isHolderActive
-                                ? "bg-sky-600 text-white border-sky-600"
-                                : hasSingleCardActive
-                                ? "bg-sky-50/70 text-slate-900 border-sky-400"
-                                : "bg-white border-slate-200/80 hover:border-sky-300"
-                            }`}
-                          >
-                            <div>
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="font-black text-sm truncate">{grp.holderName}</div>
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
-                                    isHolderActive
-                                      ? "bg-white/20 text-white"
-                                      : "bg-sky-100 text-sky-800"
-                                  }`}
-                                >
-                                  보유 {grp.cards.length}장
-                                </span>
-                              </div>
-                              <div className="text-base font-black mt-1 font-mono">{fmtKRW(holderTotalSum)}</div>
-                            </div>
-
-                            <div className="space-y-1.5 pt-2 border-t border-current/10">
-                              {grp.cards.map((c) => {
-                                const cLast4 = getCardLast4(c.cardNo);
-                                const singleSum = visibleCardTxs
-                                  .filter((t) => t.cardId === c.id || (cLast4 && getCardLast4(t.cardNo) === cLast4))
-                                  .reduce((s, t) => s + t.amount, 0);
-                                const isThisCardSelected = selectedCardFilter === c.id;
-                                return (
-                                  <div
-                                    key={c.id}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedCardFilter(isThisCardSelected ? "ALL" : c.id);
-                                    }}
-                                    className={`px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-1.5 text-[11px] transition ${
-                                      isHolderActive
-                                        ? "bg-white/15 hover:bg-white/25 text-white"
-                                        : isThisCardSelected
-                                        ? "bg-sky-600 text-white"
-                                        : "bg-slate-50 hover:bg-sky-50 text-slate-700"
-                                    }`}
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="font-bold truncate">{c.bank}</div>
-                                      <div className="font-mono text-[10px] opacity-80 truncate">{c.cardNo}</div>
-                                    </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      <span className="font-mono font-extrabold">{fmtNum(singleSum)}원</span>
-                                      {isCeo && (
-                                        <button
-                                          type="button"
-                                          title="법인카드 목록에서 삭제"
-                                          onClick={(e) => handleDeleteCardFromList(e, c)}
-                                          className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
-                                            isHolderActive || isThisCardSelected
-                                              ? "bg-white/20 hover:bg-rose-500 text-white"
-                                              : "bg-rose-50 hover:bg-rose-100 text-rose-600"
-                                          }`}
-                                        >
-                                          삭제
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-bold text-slate-600">
-                          필터 합계: <strong className="text-sky-700 font-mono">{fmtKRW(filteredCardTxs.reduce((s, t) => s + t.amount, 0))}</strong>
+                        <span className="text-[11px] font-bold text-sky-700">
+                          ▼ 직원 카드를 클릭하면 아래로 상세 사용내역(20건/페이지)이 펼쳐집니다
                         </span>
-                        <input
-                          type="text"
-                          value={cardSearch}
-                          onChange={(e) => setCardSearch(e.target.value)}
-                          placeholder="가맹점 · 계정 · 소지자 검색"
-                          className="px-3 py-1.5 rounded-xl border border-slate-200"
-                        />
                       </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-xs">
-                          <thead>
-                            <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold">
-                              <th className="py-2.5 px-3 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={
-                                    filteredCardTxs.length > 0 &&
-                                    filteredCardTxs.every((tx) => selectedTxIds.includes(tx.id))
-                                  }
-                                  onChange={(e) => {
-                                    if (e.target.checked) {
-                                      setSelectedTxIds(Array.from(new Set([...selectedTxIds, ...filteredCardTxs.map((t) => t.id)])));
+
+                      {filteredHolderGroups.length === 0 ? (
+                        <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-slate-400">
+                          등록된 법인카드가 없습니다. 직원관리에서 직원별 법인카드를 먼저 등록해 주세요.
+                        </div>
+                      ) : (
+                        <>
+                          {/* 직원별 대시보드 타일 그리드 */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {filteredHolderGroups.map((grp) => {
+                              const holderFilterKey = `HOLDER:${grp.holderKey}`;
+                              const isExpanded = expandedCardHolderKey === grp.holderKey;
+                              const holderCardIds = new Set(grp.cards.map((c) => c.id));
+                              const holderLast4Set = new Set(grp.cards.map((c) => getCardLast4(c.cardNo)).filter(Boolean));
+                              const holderTxs = monthlyVisibleCardTxs.filter(
+                                (t) =>
+                                  t.holderId === grp.holderId ||
+                                  holderCardIds.has(t.cardId) ||
+                                  (getCardLast4(t.cardNo) && holderLast4Set.has(getCardLast4(t.cardNo)))
+                              );
+                              const holderTotalSum = holderTxs.reduce((s, t) => s + t.amount, 0);
+                              const allMonthlySum = monthlyVisibleCardTxs.reduce((s, t) => s + t.amount, 0);
+                              const sharePct = allMonthlySum > 0 ? Math.min(100, Math.round((holderTotalSum / allMonthlySum) * 100)) : 0;
+
+                              return (
+                                <div
+                                  key={grp.holderKey}
+                                  onClick={() => {
+                                    if (isExpanded) {
+                                      setExpandedCardHolderKey(null);
+                                      setSelectedCardFilter("ALL");
                                     } else {
-                                      const visibleSet = new Set(filteredCardTxs.map((t) => t.id));
-                                      setSelectedTxIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+                                      setExpandedCardHolderKey(grp.holderKey);
+                                      setSelectedCardFilter(holderFilterKey);
+                                      setCardPage(1);
                                     }
                                   }}
-                                />
-                              </th>
-                              <th className="py-2.5 px-3 text-left">승인일자</th>
-                              <th className="py-2.5 px-3 text-left">카드 / 소지자</th>
-                              <th className="py-2.5 px-3 text-left">가맹점</th>
-                              <th className="py-2.5 px-3 text-center">계정과목</th>
-                              <th className="py-2.5 px-3 text-right">승인금액</th>
-                              <th className="py-2.5 px-3 text-center">영수증 · 관리</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {filteredCardTxs.length === 0 ? (
-                              <tr>
-                                <td colSpan={7} className="py-8 text-center text-slate-400">
-                                  등록된 법인카드 사용내역이 없습니다.
-                                </td>
-                              </tr>
-                            ) : (
-                              filteredCardTxs.map((tx) => (
-                                <tr key={tx.id} className="hover:bg-slate-50/70">
-                                  <td className="py-2.5 px-3 text-center">
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedTxIds.includes(tx.id)}
-                                      onChange={(e) =>
-                                        setSelectedTxIds((prev) =>
-                                          e.target.checked ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
-                                        )
-                                      }
-                                    />
-                                  </td>
-                                  <td className="py-2.5 px-3 font-mono">{tx.date}</td>
-                                  <td className="py-2.5 px-3">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-extrabold text-slate-900">{tx.holderName}</span>
-                                      {tx.isEmpCardLinked && (
-                                        <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[9px] font-extrabold">
-                                          카드연동
-                                        </span>
+                                  className={`rounded-2xl border p-4 cursor-pointer transition flex flex-col justify-between gap-3 ${
+                                    isExpanded
+                                      ? "bg-gradient-to-br from-sky-600 to-indigo-700 text-white border-sky-600 shadow-lg ring-2 ring-sky-400/50"
+                                      : "bg-white text-slate-900 border-slate-200/80 hover:border-sky-400 hover:shadow-md"
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      {grp.avatarData ? (
+                                        <img
+                                          src={grp.avatarData}
+                                          alt={grp.holderName}
+                                          className="w-11 h-11 rounded-xl object-cover border border-white/30 shrink-0"
+                                        />
+                                      ) : (
+                                        <div
+                                          className={`w-11 h-11 rounded-xl font-black text-base flex items-center justify-center shrink-0 ${
+                                            isExpanded ? "bg-white/20 text-white" : "bg-sky-100 text-sky-800"
+                                          }`}
+                                        >
+                                          {grp.holderName.slice(0, 1)}
+                                        </div>
                                       )}
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="font-black text-base truncate">{grp.holderName}</span>
+                                          {grp.holderPosition && (
+                                            <span
+                                              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                                isExpanded ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                                              }`}
+                                            >
+                                              {grp.holderPosition}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className={`text-[11px] mt-0.5 truncate ${isExpanded ? "text-sky-100" : "text-slate-400"}`}>
+                                          {grp.holderDept} · 보유 {grp.cards.length}장
+                                        </div>
+                                      </div>
                                     </div>
-                                    <div className="text-[11px] font-mono text-slate-400">{tx.cardNo}</div>
-                                  </td>
-                                  <td className="py-2.5 px-3 font-bold">
-                                    {tx.merchant}
-                                    {tx.approvalLinked && (
-                                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-extrabold">
-                                        상신완료
+                                    <span
+                                      className={`px-2 py-1 rounded-xl text-[10px] font-extrabold shrink-0 ${
+                                        isExpanded ? "bg-white text-sky-700" : "bg-sky-50 text-sky-700"
+                                      }`}
+                                    >
+                                      {isExpanded ? "▲ 펼쳐짐" : "▼ 상세"}
+                                    </span>
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-baseline justify-between">
+                                      <span className={`text-[11px] font-bold ${isExpanded ? "text-sky-100" : "text-slate-500"}`}>
+                                        {cardMonthFilter === "ALL" ? "전체 사용액" : `${cardMonthFilter}월 사용액`} ({holderTxs.length}건)
                                       </span>
-                                    )}
-                                  </td>
-                                  <td className="py-2.5 px-3 text-center">
-                                    <span className="px-2 py-0.5 rounded bg-slate-100 font-bold">{tx.category}</span>
-                                  </td>
-                                  <td className="py-2.5 px-3 text-right font-mono font-black">{fmtKRW(tx.amount)}</td>
-                                  <td className="py-2.5 px-3 text-center">
-                                    <div className="flex justify-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setAttachModalTxId(tx.id)}
-                                        className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 font-bold"
-                                      >
-                                        증빙({(tx.receipts || []).length})
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setCardTxs((prev) => prev.filter((t) => t.id !== tx.id));
-                                          setSelectedTxIds((prev) => prev.filter((id) => id !== tx.id));
-                                          showToast("카드 사용내역이 삭제되었습니다.");
-                                        }}
-                                        className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-bold"
-                                      >
-                                        삭제
-                                      </button>
+                                      <span className="text-lg font-black font-mono">{fmtKRW(holderTotalSum)}</span>
                                     </div>
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
+                                    <div className={`w-full h-1.5 rounded-full overflow-hidden ${isExpanded ? "bg-white/20" : "bg-slate-100"}`}>
+                                      <div
+                                        style={{ width: `${sharePct}%` }}
+                                        className={`h-full rounded-full ${isExpanded ? "bg-white" : "bg-sky-500"}`}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-current/10">
+                                    {grp.cards.map((c) => (
+                                      <span
+                                        key={c.id}
+                                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold ${
+                                          isExpanded ? "bg-white/15 text-white" : "bg-slate-50 border border-slate-200 text-slate-600"
+                                        }`}
+                                      >
+                                        {c.bank} {c.cardNo.slice(-4)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* 선택된 직원 카드 아래로 펼쳐지는 상세리스트 (한 페이지당 20개씩 표시) */}
+                          {expandedCardHolderKey && (() => {
+                            const grp = filteredHolderGroups.find((g) => g.holderKey === expandedCardHolderKey);
+                            if (!grp) return null;
+                            const holderFilterKey = `HOLDER:${grp.holderKey}`;
+                            const totalPages = Math.max(1, Math.ceil(filteredCardTxs.length / CARD_PAGE_SIZE));
+                            const safePage = Math.min(cardPage, totalPages);
+                            const pagedCardTxs = filteredCardTxs.slice(
+                              (safePage - 1) * CARD_PAGE_SIZE,
+                              safePage * CARD_PAGE_SIZE
+                            );
+
+                            return (
+                              <div className="rounded-3xl border-2 border-sky-400 bg-white shadow-lg overflow-hidden">
+                                <div className="px-5 py-3.5 bg-sky-50 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-black text-sm text-sky-950">
+                                      📋 [{grp.holderName} {grp.holderPosition}] {cardMonthFilter === "ALL" ? "전체" : `${cardMonthFilter}월`} 상세 승인내역
+                                    </span>
+                                    <span className="px-2.5 py-0.5 rounded-full bg-sky-600 text-white font-extrabold text-[11px]">
+                                      총 {filteredCardTxs.length}건 · {fmtKRW(filteredCardTxs.reduce((s, t) => s + t.amount, 0))}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setExpandedCardHolderKey(null);
+                                      setSelectedCardFilter("ALL");
+                                    }}
+                                    className="px-3 py-1 rounded-xl bg-white border border-sky-200 text-sky-800 font-extrabold hover:bg-sky-100"
+                                  >
+                                    ▲ 접기
+                                  </button>
+                                </div>
+
+                                {/* 보유 카드 필터 및 삭제 바 */}
+                                <div className="px-5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedCardFilter(holderFilterKey);
+                                        setCardPage(1);
+                                      }}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition ${
+                                        selectedCardFilter === holderFilterKey
+                                          ? "bg-slate-900 text-white"
+                                          : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                                      }`}
+                                    >
+                                      전체 카드 ({grp.cards.length}장)
+                                    </button>
+                                    {grp.cards.map((c) => {
+                                      const cLast4 = getCardLast4(c.cardNo);
+                                      const singleSum = monthlyVisibleCardTxs
+                                        .filter((t) => t.cardId === c.id || (cLast4 && getCardLast4(t.cardNo) === cLast4))
+                                        .reduce((s, t) => s + t.amount, 0);
+                                      const isThisCardSelected = selectedCardFilter === c.id;
+                                      return (
+                                        <div
+                                          key={c.id}
+                                          onClick={() => {
+                                            setSelectedCardFilter(c.id);
+                                            setCardPage(1);
+                                          }}
+                                          className={`px-2.5 py-1 rounded-lg flex items-center gap-2 text-[11px] cursor-pointer transition ${
+                                            isThisCardSelected
+                                              ? "bg-sky-600 text-white font-extrabold"
+                                              : "bg-white border border-slate-200 text-slate-700 hover:border-sky-300"
+                                          }`}
+                                        >
+                                          <span className="font-bold">{c.bank}</span>
+                                          <span className="font-mono">{c.cardNo}</span>
+                                          <span className="font-mono font-extrabold">({fmtNum(singleSum)}원)</span>
+                                          {isCeo && (
+                                            <button
+                                              type="button"
+                                              title="법인카드 목록에서 삭제"
+                                              onClick={(e) => handleDeleteCardFromList(e, c)}
+                                              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                                isThisCardSelected
+                                                  ? "bg-white/20 hover:bg-rose-500 text-white"
+                                                  : "bg-rose-50 hover:bg-rose-100 text-rose-600"
+                                              }`}
+                                            >
+                                              삭제
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={cardSearch}
+                                    onChange={(e) => setCardSearch(e.target.value)}
+                                    placeholder="가맹점 · 계정과목 검색"
+                                    className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+                                  />
+                                </div>
+
+                                <div className="p-4 space-y-3">
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-xs">
+                                      <thead>
+                                        <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold">
+                                          <th className="py-2.5 px-3 text-center">
+                                            <input
+                                              type="checkbox"
+                                              checked={
+                                                pagedCardTxs.length > 0 &&
+                                                pagedCardTxs.every((tx) => selectedTxIds.includes(tx.id))
+                                              }
+                                              onChange={(e) => {
+                                                if (e.target.checked) {
+                                                  setSelectedTxIds(
+                                                    Array.from(new Set([...selectedTxIds, ...pagedCardTxs.map((t) => t.id)]))
+                                                  );
+                                                } else {
+                                                  const pageSet = new Set(pagedCardTxs.map((t) => t.id));
+                                                  setSelectedTxIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                                                }
+                                              }}
+                                            />
+                                          </th>
+                                          <th className="py-2.5 px-3 text-left">승인일자</th>
+                                          <th className="py-2.5 px-3 text-left">카드 / 소지자</th>
+                                          <th className="py-2.5 px-3 text-left">가맹점</th>
+                                          <th className="py-2.5 px-3 text-center">계정과목</th>
+                                          <th className="py-2.5 px-3 text-right">승인금액</th>
+                                          <th className="py-2.5 px-3 text-center">영수증 · 관리</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-slate-100">
+                                        {pagedCardTxs.length === 0 ? (
+                                          <tr>
+                                            <td colSpan={7} className="py-8 text-center text-slate-400">
+                                              해당 월에 등록된 카드 사용내역이 없습니다.
+                                            </td>
+                                          </tr>
+                                        ) : (
+                                          pagedCardTxs.map((tx) => (
+                                            <tr key={tx.id} className="hover:bg-slate-50/70">
+                                              <td className="py-2.5 px-3 text-center">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={selectedTxIds.includes(tx.id)}
+                                                  onChange={(e) =>
+                                                    setSelectedTxIds((prev) =>
+                                                      e.target.checked ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
+                                                    )
+                                                  }
+                                                />
+                                              </td>
+                                              <td className="py-2.5 px-3 font-mono">{tx.date}</td>
+                                              <td className="py-2.5 px-3">
+                                                <div className="flex items-center gap-1.5">
+                                                  <span className="font-extrabold text-slate-900">{tx.holderName}</span>
+                                                  {tx.isEmpCardLinked && (
+                                                    <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[9px] font-extrabold">
+                                                      카드연동
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <div className="text-[11px] font-mono text-slate-400">{tx.cardNo}</div>
+                                              </td>
+                                              <td className="py-2.5 px-3 font-bold">
+                                                {tx.merchant}
+                                                {tx.approvalLinked && (
+                                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-extrabold">
+                                                    상신완료
+                                                  </span>
+                                                )}
+                                              </td>
+                                              <td className="py-2.5 px-3 text-center">
+                                                <span className="px-2 py-0.5 rounded bg-slate-100 font-bold">{tx.category}</span>
+                                              </td>
+                                              <td
+                                                className={`py-2.5 px-3 text-right font-mono font-black ${
+                                                  tx.amount < 0 || tx.isCanceled ? "text-rose-600" : "text-slate-900"
+                                                }`}
+                                              >
+                                                {(tx.amount < 0 || tx.isCanceled) && (
+                                                  <span className="mr-1.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 border border-rose-200 text-[10px] font-extrabold">
+                                                    취소전표
+                                                  </span>
+                                                )}
+                                                {fmtKRW(tx.amount)}
+                                              </td>
+                                              <td className="py-2.5 px-3 text-center">
+                                                <div className="flex justify-center gap-1">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setAttachModalTxId(tx.id)}
+                                                    className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 font-bold"
+                                                  >
+                                                    증빙({(tx.receipts || []).length})
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setCardTxs((prev) => prev.filter((t) => t.id !== tx.id));
+                                                      setSelectedTxIds((prev) => prev.filter((id) => id !== tx.id));
+                                                      showToast("카드 사용내역이 삭제되었습니다.");
+                                                    }}
+                                                    className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-bold"
+                                                  >
+                                                    삭제
+                                                  </button>
+                                                </div>
+                                              </td>
+                                            </tr>
+                                          ))
+                                        )}
+                                      </tbody>
+                                    </table>
+                                  </div>
+
+                                  {filteredCardTxs.length > CARD_PAGE_SIZE && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                                      <span className="text-[11px] text-slate-500">
+                                        총 <strong>{filteredCardTxs.length}</strong>건 중{" "}
+                                        <strong>{(safePage - 1) * CARD_PAGE_SIZE + 1}</strong> ~{" "}
+                                        <strong>{Math.min(safePage * CARD_PAGE_SIZE, filteredCardTxs.length)}</strong>건 표시 (페이지당 20건)
+                                      </span>
+                                      <div className="flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={safePage <= 1}
+                                          onClick={() => setCardPage((p) => Math.max(1, p - 1))}
+                                          className="px-2.5 py-1 rounded-lg border border-slate-200 font-bold disabled:opacity-40 hover:bg-slate-50"
+                                        >
+                                          이전
+                                        </button>
+                                        {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                                          <button
+                                            key={pageNum}
+                                            type="button"
+                                            onClick={() => setCardPage(pageNum)}
+                                            className={`px-2.5 py-1 rounded-lg font-extrabold ${
+                                              safePage === pageNum
+                                                ? "bg-sky-600 text-white"
+                                                : "border border-slate-200 text-slate-600 hover:bg-slate-50"
+                                            }`}
+                                          >
+                                            {pageNum}
+                                          </button>
+                                        ))}
+                                        <button
+                                          type="button"
+                                          disabled={safePage >= totalPages}
+                                          onClick={() => setCardPage((p) => Math.min(totalPages, p + 1))}
+                                          className="px-2.5 py-1 rounded-lg border border-slate-200 font-bold disabled:opacity-40 hover:bg-slate-50"
+                                        >
+                                          다음
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
