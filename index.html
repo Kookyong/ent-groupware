@@ -550,8 +550,18 @@
         const bizOtherPay = Number(emp.bizOtherPay) || 0;
         const bizOvertimePay = Number(emp.bizOvertimePay) || 0;
         const grossPay = contractPay + bizOtherPay + bizOvertimePay;
-        const incomeTax = Math.round(grossPay * 0.03);
-        const localTax = Math.round(grossPay * 0.003);
+        const autoIncomeTax = Math.round(grossPay * 0.03);
+        const autoLocalTax = Math.round(grossPay * 0.003);
+        const incomeTax =
+          emp.customIncomeTax !== undefined && emp.customIncomeTax !== ""
+            ? Number(emp.customIncomeTax) || 0
+            : autoIncomeTax;
+        const localTax =
+          emp.customLocalTax !== undefined && emp.customLocalTax !== ""
+            ? Number(emp.customLocalTax) || 0
+            : emp.customIncomeTax !== undefined && emp.customIncomeTax !== ""
+            ? Math.round(incomeTax * 0.1)
+            : autoLocalTax;
         const totalDeduction = incomeTax + localTax;
         const netPay = grossPay - totalDeduction;
         return {
@@ -599,9 +609,20 @@
       const workDays = Number(emp.workDays) || 1;
       const grossPay = Number(emp.basePay) || dailyRate * workDays;
       const taxableDaily = Math.max(0, dailyRate - 150000);
-      const incomeTax = Math.round(taxableDaily * 0.027 * workDays);
-      const localTax = Math.round(incomeTax * 0.1);
-      const ei = Math.round(grossPay * 0.009);
+      const autoIncomeTax = Math.round(taxableDaily * 0.027 * workDays);
+      const autoLocalTax = Math.round(autoIncomeTax * 0.1);
+      const autoEi = Math.round(grossPay * 0.009);
+      const incomeTax =
+        emp.customIncomeTax !== undefined && emp.customIncomeTax !== ""
+          ? Number(emp.customIncomeTax) || 0
+          : autoIncomeTax;
+      const localTax =
+        emp.customLocalTax !== undefined && emp.customLocalTax !== ""
+          ? Number(emp.customLocalTax) || 0
+          : emp.customIncomeTax !== undefined && emp.customIncomeTax !== ""
+          ? Math.round(incomeTax * 0.1)
+          : autoLocalTax;
+      const ei = emp.useCustomInsurance ? Number(emp.customEi) || 0 : autoEi;
       const totalDeduction = incomeTax + localTax + ei;
       const netPay = grossPay - totalDeduction;
 
@@ -2563,11 +2584,18 @@
         hrEditingDirtyRef.current = true;
         setHrPayrollForm((prev) => {
           const next = { ...prev, [field]: value };
+          if (field === "payType") {
+            next.useCustomInsurance = false;
+            next.useCustomTax = false;
+          }
           if (
-            next.payType === "근로소득" &&
             [
               "payType",
               "basePay",
+              "bizOtherPay",
+              "bizOvertimePay",
+              "dailyRate",
+              "workDays",
               "mealAllowance",
               "positionAllowance",
               "carAllowance",
@@ -2579,8 +2607,15 @@
             const calc = calculatePayrollItem(
               {
                 ...emp,
-                payType: "근로소득",
-                basePay: Number(next.basePay) || 0,
+                payType: next.payType,
+                basePay:
+                  next.payType === "일용근로"
+                    ? (Number(next.dailyRate) || 0) * (Number(next.workDays) || 0)
+                    : Number(next.basePay) || 0,
+                bizOtherPay: Number(next.bizOtherPay) || 0,
+                bizOvertimePay: Number(next.bizOvertimePay) || 0,
+                dailyRate: Number(next.dailyRate) || 0,
+                workDays: Number(next.workDays) || 0,
                 mealAllowance: Number(next.mealAllowance) || 0,
                 positionAllowance: Number(next.positionAllowance) || 0,
                 carAllowance: Number(next.carAllowance) || 0,
@@ -2647,13 +2682,17 @@
                 incentive: payType === "근로소득" ? Number(hrPayrollForm.incentive) || 0 : 0,
                 dailyRate: payType === "일용근로" ? dailyRate : Number(item.dailyRate) || 0,
                 workDays: payType === "일용근로" ? workDays : Number(item.workDays) || 0,
-                useCustomInsurance: payType === "근로소득" ? Boolean(hrPayrollForm.useCustomInsurance) : false,
+                useCustomInsurance:
+                  payType === "근로소득" || payType === "일용근로"
+                    ? Boolean(hrPayrollForm.useCustomInsurance)
+                    : false,
                 customNp: payType === "근로소득" ? Number(hrPayrollForm.np) || 0 : 0,
                 customHi: payType === "근로소득" ? Number(hrPayrollForm.hi) || 0 : 0,
                 customLtc: payType === "근로소득" ? Number(hrPayrollForm.ltc) || 0 : 0,
-                customEi: payType === "근로소득" ? Number(hrPayrollForm.ei) || 0 : 0,
-                customIncomeTax: payType === "근로소득" ? Number(hrPayrollForm.incomeTax) || 0 : "",
-                customLocalTax: payType === "근로소득" ? Number(hrPayrollForm.localTax) || 0 : "",
+                customEi:
+                  payType === "근로소득" || payType === "일용근로" ? Number(hrPayrollForm.ei) || 0 : 0,
+                customIncomeTax: Number(hrPayrollForm.incomeTax) || 0,
+                customLocalTax: Number(hrPayrollForm.localTax) || 0,
                 yearEndTax: payType === "근로소득" ? Number(hrPayrollForm.yearEndTax) || 0 : 0,
               }
             : item
@@ -6863,6 +6902,121 @@
                                 </div>
                               )}
 
+                              {hrPayrollForm.payType === "사업소득" && (
+                                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-black text-slate-700">
+                                      사업소득 공제내역 수정 (기본 3.3% 자동계산 · 직접 수정 가능)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        hrEditingDirtyRef.current = true;
+                                        const gross =
+                                          (Number(hrPayrollForm.basePay) || 0) +
+                                          (Number(hrPayrollForm.bizOtherPay) || 0) +
+                                          (Number(hrPayrollForm.bizOvertimePay) || 0);
+                                        setHrPayrollForm((prev) => ({
+                                          ...prev,
+                                          incomeTax: Math.round(gross * 0.03),
+                                          localTax: Math.round(gross * 0.003),
+                                          useCustomTax: false,
+                                        }));
+                                      }}
+                                      className="text-[10px] font-extrabold text-blue-600 hover:underline"
+                                    >
+                                      ↺ 3.3% 자동계산 복원
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                                    {[
+                                      { key: "incomeTax", label: "사업소득세 (3%)" },
+                                      { key: "localTax", label: "지방소득세 (0.3%)" },
+                                    ].map((ins) => (
+                                      <div key={ins.key}>
+                                        <label className="block text-[11px] font-bold text-slate-500 mb-1">{ins.label}</label>
+                                        <input
+                                          type="number"
+                                          value={hrPayrollForm[ins.key]}
+                                          onChange={(e) => {
+                                            hrEditingDirtyRef.current = true;
+                                            const val = e.target.value;
+                                            setHrPayrollForm((prev) => ({
+                                              ...prev,
+                                              [ins.key]: val,
+                                              useCustomTax: true,
+                                            }));
+                                          }}
+                                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                                        />
+                                      </div>
+                                    ))}
+                                    <div className="flex flex-col justify-end">
+                                      <div className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-mono font-extrabold">
+                                        공제합계: {fmtKRW((Number(hrPayrollForm.incomeTax) || 0) + (Number(hrPayrollForm.localTax) || 0))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+
+                              {hrPayrollForm.payType === "일용근로" && (
+                                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-black text-slate-700">
+                                      일용근로 공제내역 수정 (소득세 · 지방소득세 · 고용보험)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        hrEditingDirtyRef.current = true;
+                                        const dRate = Number(hrPayrollForm.dailyRate) || 0;
+                                        const wDays = Number(hrPayrollForm.workDays) || 0;
+                                        const gross = dRate * wDays;
+                                        const autoInc = Math.round(Math.max(0, dRate - 150000) * 0.027 * wDays);
+                                        setHrPayrollForm((prev) => ({
+                                          ...prev,
+                                          incomeTax: autoInc,
+                                          localTax: Math.round(autoInc * 0.1),
+                                          ei: Math.round(gross * 0.009),
+                                          useCustomTax: false,
+                                          useCustomInsurance: false,
+                                        }));
+                                      }}
+                                      className="text-[10px] font-extrabold text-blue-600 hover:underline"
+                                    >
+                                      ↺ 일용 자동계산 복원
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                                    {[
+                                      { key: "incomeTax", label: "갑근세(소득세)", type: "tax" },
+                                      { key: "localTax", label: "지방소득세 (10%)", type: "tax" },
+                                      { key: "ei", label: "고용보험 (0.9%)", type: "ins" },
+                                    ].map((ins) => (
+                                      <div key={ins.key}>
+                                        <label className="block text-[11px] font-bold text-slate-500 mb-1">{ins.label}</label>
+                                        <input
+                                          type="number"
+                                          value={hrPayrollForm[ins.key]}
+                                          onChange={(e) => {
+                                            hrEditingDirtyRef.current = true;
+                                            const val = e.target.value;
+                                            setHrPayrollForm((prev) => ({
+                                              ...prev,
+                                              [ins.key]: val,
+                                              ...(ins.type === "ins" ? { useCustomInsurance: true } : {}),
+                                              ...(ins.type === "tax" ? { useCustomTax: true } : {}),
+                                            }));
+                                          }}
+                                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
                               {(() => {
                                 const livePreview = calculatePayrollItem(
                                   {
@@ -6886,8 +7040,8 @@
                                     customHi: Number(hrPayrollForm.hi) || 0,
                                     customLtc: Number(hrPayrollForm.ltc) || 0,
                                     customEi: Number(hrPayrollForm.ei) || 0,
-                                    customIncomeTax: hrPayrollForm.useCustomTax ? Number(hrPayrollForm.incomeTax) || 0 : "",
-                                    customLocalTax: hrPayrollForm.useCustomTax ? Number(hrPayrollForm.localTax) || 0 : "",
+                                    customIncomeTax: Number(hrPayrollForm.incomeTax) || 0,
+                                    customLocalTax: Number(hrPayrollForm.localTax) || 0,
                                     yearEndTax: Number(hrPayrollForm.yearEndTax) || 0,
                                   },
                                   attendance,
