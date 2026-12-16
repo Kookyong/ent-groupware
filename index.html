@@ -2922,6 +2922,17 @@
       const isPayslipOwnerOrLinked = (item) => {
         if (!item) return false;
         if (item.id === currentUser.id) return true;
+        const myName = (currentUser?.name || "").trim();
+        const targetName = (item.name || "").trim();
+        if (
+          myName &&
+          targetName &&
+          myName === targetName &&
+          ENT_SHARED_PAYROLL_NAMES.includes(myName) &&
+          item.companyId === "SP"
+        ) {
+          return true;
+        }
         const myLoginLower = (currentUser?.loginId || "").trim().toLowerCase();
         const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[myLoginLower];
         if (!linkedSpLoginId) return false;
@@ -3174,6 +3185,7 @@
 
       const visiblePayrollItems = useMemo(() => {
         const loginIdLower = (currentUser?.loginId || "").trim().toLowerCase();
+        const myName = (currentUser?.name || "").trim();
         const empById = new Map(employees.map((e) => [e.id, e]));
 
         if (isCeo) {
@@ -3191,13 +3203,18 @@
           return allPayrollItems.filter((i) => i.id === currentUser.id);
         }
 
-        if (Object.prototype.hasOwnProperty.call(ENT_SP_PAYROLL_LINK_MAP, loginIdLower)) {
-          const linkedSpLoginId = ENT_SP_PAYROLL_LINK_MAP[loginIdLower];
+        const hasMappedLogin = Object.prototype.hasOwnProperty.call(ENT_SP_PAYROLL_LINK_MAP, loginIdLower);
+        const isSharedName = ENT_SHARED_PAYROLL_NAMES.includes(myName);
+
+        if (hasMappedLogin || isSharedName) {
+          const linkedSpLoginId = hasMappedLogin ? ENT_SP_PAYROLL_LINK_MAP[loginIdLower] : "";
           return allPayrollItems.filter((i) => {
             if (i.id === currentUser.id) return true;
+            if (i.companyId !== "SP") return false;
             const targetEmp = empById.get(i.id);
             const targetLogin = (targetEmp?.loginId || "").trim().toLowerCase();
-            return i.companyId === "SP" && targetLogin === linkedSpLoginId;
+            const targetName = (i.name || "").trim();
+            return (linkedSpLoginId && targetLogin === linkedSpLoginId) || (isSharedName && targetName === myName);
           });
         }
 
