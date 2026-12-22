@@ -1482,12 +1482,13 @@
                                 setSelectedCalDate(cell.dateStr);
                                 setDetailLog(item);
                               }}
-                              title={`[${item.category}] ${item.buildingName} - ${item.workContent}`}
+                              title={`[${item.category || "기타"}] ${item.buildingName} - ${item.workContent}`}
                               className={`px-1.5 py-0.5 rounded border text-[10px] font-bold truncate ${getWorkCategoryBadgeClass(
                                 item.category
                               )}`}
                             >
-                              {item.buildingName}
+                              <span className="font-black mr-1">[{item.category || "기타"}]</span>
+                              <span>{item.buildingName}</span>
                             </div>
                           ))}
                           {dayLogs.length > 3 && (
