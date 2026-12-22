@@ -112,7 +112,7 @@
     const { useState, useEffect, useMemo, useRef } = React;
 
     // ============================================================================
-    // 1. 기준 상수 및 초기 설정
+    // 1. 기준 상수 및 초기 설정 (기존 운영 키 100% 유지)
     // ============================================================================
     const STORAGE_KEY = "ent_groupware_v2_state";
     const SESSION_KEY = "ent_groupware_v2_session";
@@ -175,6 +175,7 @@
     const TAB_LABELS = {
       dashboard: "대시보드",
       attendance: "근태 · 연차",
+      work_logs: "작업일보",
       approval: "전자결재",
       cards: "법인카드",
       org_chart: "조직도",
@@ -193,6 +194,30 @@
       "자격증/교육이수증",
       "이력서/경력증명",
       "기타 서류",
+    ];
+
+    const WORK_LOG_CATEGORIES = [
+      "단체형IPTV",
+      "SME(랜공사)",
+      "광랜공사",
+      "광랜F공사",
+      "공사후개통",
+      "CCTV",
+      "U+zone(Wifi)",
+      "DX솔루션",
+      "장애/AS",
+      "현장점검",
+      "기타",
+    ];
+
+    const WORK_LOG_WORKERS = [
+      "오세웅",
+      "서진섭",
+      "이대환",
+      "박국용",
+      "박정훈",
+      "김경민",
+      "투썬네트워크",
     ];
 
     const INITIAL_EMPLOYEES = [
@@ -231,6 +256,8 @@
     // ============================================================================
     const fmtKRW = (n) => `${Math.round(Number(n) || 0).toLocaleString("ko-KR")}원`;
     const fmtNum = (n) => Math.round(Number(n) || 0).toLocaleString("ko-KR");
+    const getLocalDateStr = (d = new Date()) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
     const maskRRN = (rrn = "", unlocked = false) => {
       const s = String(rrn || "").trim();
@@ -244,6 +271,20 @@
         return `${s.slice(0, 8)}******`;
       }
       return s;
+    };
+
+    const getWorkCategoryBadgeClass = (cat = "") => {
+      if (cat.includes("IPTV")) return "bg-blue-50 text-blue-700 border-blue-200";
+      if (cat.includes("광랜F")) return "bg-cyan-50 text-cyan-700 border-cyan-200";
+      if (cat.includes("광랜")) return "bg-emerald-50 text-emerald-700 border-emerald-200";
+      if (cat.includes("공사후개통")) return "bg-orange-50 text-orange-700 border-orange-200";
+      if (cat.includes("SME") || cat.includes("랜")) return "bg-indigo-50 text-indigo-700 border-indigo-200";
+      if (cat.includes("CCTV")) return "bg-violet-50 text-violet-700 border-violet-200";
+      if (cat.includes("Wifi") || cat.includes("U+")) return "bg-sky-50 text-sky-700 border-sky-200";
+      if (cat.includes("DX")) return "bg-teal-50 text-teal-700 border-teal-200";
+      if (cat.includes("장애") || cat.includes("AS")) return "bg-rose-50 text-rose-700 border-rose-200";
+      if (cat.includes("점검")) return "bg-amber-50 text-amber-800 border-amber-200";
+      return "bg-slate-100 text-slate-700 border-slate-200";
     };
 
     const ensureAdminAccount = (list) => {
@@ -358,7 +399,7 @@
       if (digits.length >= 8) {
         return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
       }
-      return s.slice(0, 10).replace(/[./]/g, "-") || new Date().toISOString().slice(0, 10);
+      return s.slice(0, 10).replace(/[./]/g, "-") || getLocalDateStr();
     };
 
     const normalizeCardNo = (raw = "") => {
@@ -714,6 +755,1123 @@
     }
 
     // ============================================================================
+    // 2-2. 작업일보 전용 컴포넌트 (리스트 · 캘린더 뷰 · Firebase 실시간 동기화)
+    // ============================================================================
+    function WorkLogSection({
+      workLogs,
+      setWorkLogs,
+      employees,
+      currentUser,
+      isCeo,
+      isAdminOrCeo,
+      isVisibleCompany,
+      todayStr,
+      currentMonthStr,
+      addAuditLog,
+      showToast,
+      pendingAction,
+      onConsumePendingAction,
+    }) {
+      const [viewMode, setViewMode] = useState("list");
+      const [monthFilter, setMonthFilter] = useState(currentMonthStr);
+      const [calendarMonth, setCalendarMonth] = useState(currentMonthStr);
+      const [selectedCalDate, setSelectedCalDate] = useState(todayStr);
+      const [categoryFilter, setCategoryFilter] = useState("ALL");
+      const [workerFilter, setWorkerFilter] = useState("ALL");
+      const [searchQuery, setSearchQuery] = useState("");
+      const [page, setPage] = useState(1);
+      const PAGE_SIZE = 20;
+
+      const [formModalOpen, setFormModalOpen] = useState(false);
+      const [editingLogId, setEditingLogId] = useState(null);
+      const [detailLog, setDetailLog] = useState(null);
+
+      const createEmptyForm = (dateVal = todayStr) => ({
+        companyId: currentUser?.companyId === "SP" && isCeo ? "SP" : "ENT",
+        category: WORK_LOG_CATEGORIES[0],
+        customCategory: "",
+        workDate: dateVal || todayStr,
+        buildingName: "",
+        workContent: "",
+        workNo: "",
+        selectedWorkers: WORK_LOG_WORKERS.includes(currentUser?.name) ? [currentUser.name] : [],
+        managerName: "",
+        managerPhone: "",
+      });
+
+      const [form, setForm] = useState(() => createEmptyForm(todayStr));
+
+      const safeLogs = useMemo(() => (Array.isArray(workLogs) ? workLogs.filter(Boolean) : []), [workLogs]);
+      const visibleLogs = useMemo(
+        () => safeLogs.filter((l) => isVisibleCompany(l.companyId || "ENT")),
+        [safeLogs, isVisibleCompany]
+      );
+
+      // 대시보드 빠른 등록 / 상세 바로가기 액션 수신
+      useEffect(() => {
+        if (!pendingAction) return;
+        if (pendingAction.type === "create") {
+          setEditingLogId(null);
+          setForm(createEmptyForm(pendingAction.date || todayStr));
+          setFormModalOpen(true);
+        } else if (pendingAction.type === "detail" && pendingAction.id) {
+          const found = safeLogs.find((l) => l.id === pendingAction.id);
+          if (found) setDetailLog(found);
+        }
+        if (onConsumePendingAction) onConsumePendingAction();
+      }, [pendingAction, safeLogs]);
+
+      const allCategories = useMemo(
+        () => Array.from(new Set([...WORK_LOG_CATEGORIES, ...visibleLogs.map((l) => l.category).filter(Boolean)])),
+        [visibleLogs]
+      );
+
+      const allWorkerNames = WORK_LOG_WORKERS;
+
+      const matchesCommonFilters = (log) => {
+        if (categoryFilter !== "ALL" && log.category !== categoryFilter) return false;
+        if (workerFilter !== "ALL") {
+          const workers = String(log.workerName || "")
+            .split(",")
+            .map((s) => s.trim());
+          if (!workers.includes(workerFilter)) return false;
+        }
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          String(log.category || "").toLowerCase().includes(q) ||
+          String(log.buildingName || "").toLowerCase().includes(q) ||
+          String(log.workContent || "").toLowerCase().includes(q) ||
+          String(log.workNo || "").toLowerCase().includes(q) ||
+          String(log.workerName || "").toLowerCase().includes(q) ||
+          String(log.managerName || "").toLowerCase().includes(q) ||
+          String(log.managerPhone || "").toLowerCase().includes(q)
+        );
+      };
+
+      const filteredListLogs = useMemo(() => {
+        return visibleLogs
+          .filter((l) => {
+            if (monthFilter !== "ALL" && !String(l.workDate || "").startsWith(monthFilter)) return false;
+            return matchesCommonFilters(l);
+          })
+          .sort((a, b) => {
+            const dateCmp = String(b.workDate || "").localeCompare(String(a.workDate || ""));
+            if (dateCmp !== 0) return dateCmp;
+            return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+          });
+      }, [visibleLogs, monthFilter, categoryFilter, workerFilter, searchQuery]);
+
+      const calendarMonthLogs = useMemo(() => {
+        return visibleLogs
+          .filter((l) => String(l.workDate || "").startsWith(calendarMonth) && matchesCommonFilters(l))
+          .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      }, [visibleLogs, calendarMonth, categoryFilter, workerFilter, searchQuery]);
+
+      const logsByDateMap = useMemo(() => {
+        const map = new Map();
+        calendarMonthLogs.forEach((l) => {
+          const key = String(l.workDate || "").slice(0, 10);
+          if (!key) return;
+          if (!map.has(key)) map.set(key, []);
+          map.get(key).push(l);
+        });
+        return map;
+      }, [calendarMonthLogs]);
+
+      const calendarCells = useMemo(() => {
+        const [y, m] = (calendarMonth || currentMonthStr).split("-").map(Number);
+        const firstDay = new Date(y, (m || 1) - 1, 1).getDay();
+        const daysInMonth = new Date(y, m || 1, 0).getDate();
+        const cells = [];
+        for (let i = 0; i < firstDay; i += 1) cells.push(null);
+        for (let d = 1; d <= daysInMonth; d += 1) {
+          const dateStr = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+          cells.push({ day: d, dateStr });
+        }
+        while (cells.length % 7 !== 0) cells.push(null);
+        return cells;
+      }, [calendarMonth, currentMonthStr]);
+
+      useEffect(() => {
+        setPage(1);
+      }, [monthFilter, categoryFilter, workerFilter, searchQuery, viewMode]);
+
+      const shiftMonth = (ym, delta) => {
+        const [y, m] = (ym || currentMonthStr).split("-").map(Number);
+        const d = new Date(y, (m || 1) - 1 + delta, 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      };
+
+      const canEditOrDelete = (log) => {
+        if (!log) return false;
+        return isAdminOrCeo || log.createdById === currentUser?.id;
+      };
+
+      const openCreateModal = (presetDate = todayStr) => {
+        setEditingLogId(null);
+        setForm(createEmptyForm(presetDate));
+        setFormModalOpen(true);
+      };
+
+      const openEditModal = (log) => {
+        if (!canEditOrDelete(log)) {
+          showToast("수정 권한이 없습니다. (작성자 또는 대표·담당만 가능)", "error");
+          return;
+        }
+        const knownNames = new Set(WORK_LOG_WORKERS);
+        const parsedWorkers = String(log.workerName || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const matched = parsedWorkers.filter((n) => knownNames.has(n));
+        const isPresetCat = WORK_LOG_CATEGORIES.includes(log.category);
+
+        setDetailLog(null);
+        setEditingLogId(log.id);
+        setForm({
+          companyId: log.companyId || "ENT",
+          category: isPresetCat ? log.category : "직접입력",
+          customCategory: isPresetCat ? "" : log.category || "",
+          workDate: log.workDate || todayStr,
+          buildingName: log.buildingName || "",
+          workContent: log.workContent || "",
+          workNo: log.workNo || "",
+          selectedWorkers: matched,
+          managerName: log.managerName || "",
+          managerPhone: log.managerPhone || "",
+        });
+        setFormModalOpen(true);
+      };
+
+      const handleSaveLog = (e) => {
+        e.preventDefault();
+        const finalCategory =
+          form.category === "직접입력" ? form.customCategory.trim() || "기타" : form.category;
+        const building = form.buildingName.trim();
+        const content = form.workContent.trim();
+        if (!form.workDate || !building || !content) {
+          showToast("작업일, 건물명, 작업내용은 필수 입력 항목입니다.", "error");
+          return;
+        }
+
+        const mergedWorkers = WORK_LOG_WORKERS.filter((w) => (form.selectedWorkers || []).includes(w));
+        if (mergedWorkers.length === 0) {
+          showToast("작업자를 1명 이상 선택해 주세요.", "error");
+          return;
+        }
+        const workerNameStr = mergedWorkers.join(", ");
+
+        const comp = isCeo ? form.companyId : "ENT";
+        const nowIso = new Date().toISOString();
+
+        if (editingLogId) {
+          setWorkLogs((prev) =>
+            (Array.isArray(prev) ? prev : []).map((item) =>
+              item.id === editingLogId
+                ? {
+                    ...item,
+                    companyId: comp,
+                    category: finalCategory,
+                    workDate: form.workDate,
+                    buildingName: building,
+                    workContent: content,
+                    workNo: form.workNo.trim(),
+                    workerName: workerNameStr,
+                    managerName: form.managerName.trim(),
+                    managerPhone: form.managerPhone.trim(),
+                    updatedAt: nowIso,
+                  }
+                : item
+            )
+          );
+          addAuditLog("작업일보", "작업일보 수정", `[${form.workDate}] ${building} (${finalCategory})`);
+          showToast("작업일보가 수정되었습니다.");
+        } else {
+          const newItem = {
+            id: `wl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            companyId: comp,
+            category: finalCategory,
+            workDate: form.workDate,
+            buildingName: building,
+            workContent: content,
+            workNo: form.workNo.trim(),
+            workerName: workerNameStr,
+            managerName: form.managerName.trim(),
+            managerPhone: form.managerPhone.trim(),
+            createdById: currentUser?.id || "",
+            createdByName: currentUser?.name || "",
+            createdAt: nowIso,
+          };
+          setWorkLogs((prev) => [newItem, ...(Array.isArray(prev) ? prev : [])]);
+          addAuditLog("작업일보", "작업일보 등록", `[${form.workDate}] ${building} (${finalCategory})`);
+          showToast("작업일보가 등록되었습니다.");
+        }
+
+        if (viewMode === "calendar") {
+          setCalendarMonth(form.workDate.slice(0, 7));
+          setSelectedCalDate(form.workDate);
+        }
+        setEditingLogId(null);
+        setFormModalOpen(false);
+      };
+
+      const handleDeleteLog = (log) => {
+        if (!canEditOrDelete(log)) {
+          showToast("삭제 권한이 없습니다.", "error");
+          return;
+        }
+        setWorkLogs((prev) => (Array.isArray(prev) ? prev : []).filter((item) => item.id !== log.id));
+        if (detailLog?.id === log.id) setDetailLog(null);
+        addAuditLog("작업일보", "작업일보 삭제", `[${log.workDate}] ${log.buildingName} 삭제`);
+        showToast(`[${log.buildingName}] 작업일보가 삭제되었습니다.`);
+      };
+
+      const handleCopyLogText = (log) => {
+        const text = [
+          `[작업일보] ${log.workDate}`,
+          `■ 구분: ${log.category || "-"}`,
+          `■ 건물명: ${log.buildingName || "-"}`,
+          `■ 작업번호: ${log.workNo || "-"}`,
+          `■ 작업자: ${log.workerName || "-"}`,
+          `■ 건물담당자: ${log.managerName || "-"}${log.managerPhone ? ` (${log.managerPhone})` : ""}`,
+          `■ 작업내용: ${log.workContent || "-"}`,
+        ].join("\n");
+
+        let copied = false;
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          copied = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch {
+          copied = false;
+        }
+        showToast(
+          copied ? "작업일보 보고 텍스트가 클립보드에 복사되었습니다." : "복사에 실패했습니다.",
+          copied ? "success" : "error"
+        );
+      };
+
+      const handleExportCsv = () => {
+        const target = viewMode === "calendar" ? calendarMonthLogs : filteredListLogs;
+        if (target.length === 0) {
+          showToast("내보낼 작업일보 데이터가 없습니다.", "error");
+          return;
+        }
+        downloadCSV(
+          `ENT_작업일보_${viewMode === "calendar" ? calendarMonth : monthFilter}.csv`,
+          ["사업자", "구분", "작업일", "건물명", "작업내용", "작업번호", "작업자", "건물담당자", "담당연락처", "작성자"],
+          target.map((l) => [
+            l.companyId === "SP" ? "에스피정보통신" : "㈜이앤티",
+            l.category || "",
+            l.workDate || "",
+            l.buildingName || "",
+            l.workContent || "",
+            l.workNo || "",
+            l.workerName || "",
+            l.managerName || "",
+            l.managerPhone || "",
+            l.createdByName || "",
+          ])
+        );
+      };
+
+      const totalPages = Math.max(1, Math.ceil(filteredListLogs.length / PAGE_SIZE));
+      const safePage = Math.min(page, totalPages);
+      const pagedListLogs = filteredListLogs.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+      const selectedDateLogs = logsByDateMap.get(selectedCalDate) || [];
+      const activeScopeLogs = viewMode === "calendar" ? calendarMonthLogs : filteredListLogs;
+      const todayLogCount = visibleLogs.filter((l) => l.workDate === todayStr).length;
+
+      return (
+        <div className="space-y-6">
+          {/* 상단 헤더 */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70">
+            <div>
+              <h1 className="text-xl font-black text-slate-900 tracking-tight">작업일보 (리스트 · 캘린더)</h1>
+              <p className="text-xs text-slate-500">
+                구분·작업일·건물명·작업내용·작업번호·작업자·건물담당자·담당연락처를 기록하고 리스트 및 캘린더로 조회합니다.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex bg-slate-200/70 p-1 rounded-xl text-xs font-extrabold">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("list")}
+                  className={`px-3.5 py-1.5 rounded-lg transition ${
+                    viewMode === "list" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  📋 리스트 뷰
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("calendar")}
+                  className={`px-3.5 py-1.5 rounded-lg transition ${
+                    viewMode === "calendar" ? "bg-blue-600 text-white shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  📅 캘린더 뷰
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-extrabold"
+              >
+                엑셀(CSV) 출력
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreateModal(viewMode === "calendar" ? selectedCalDate : todayStr)}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-sm"
+              >
+                + 작업일보 등록
+              </button>
+            </div>
+          </div>
+
+          {/* 요약 KPI */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="bg-gradient-to-br from-blue-600 to-indigo-600 text-white p-4 rounded-2xl shadow-sm">
+              <div className="text-blue-100 font-bold">
+                {viewMode === "calendar"
+                  ? `${calendarMonth}월 작업건수`
+                  : monthFilter === "ALL"
+                  ? "전체 누적 작업건수"
+                  : `${monthFilter}월 작업건수`}
+              </div>
+              <div className="text-xl font-black font-mono mt-1">{activeScopeLogs.length}건</div>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="text-slate-500 font-bold">오늘({todayStr}) 등록</div>
+              <div className="text-xl font-black font-mono text-slate-900 mt-1">{todayLogCount}건</div>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="text-slate-500 font-bold">작업 현장(건물) 수</div>
+              <div className="text-xl font-black font-mono text-indigo-700 mt-1">
+                {new Set(activeScopeLogs.map((l) => l.buildingName).filter(Boolean)).size}곳
+              </div>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="text-slate-500 font-bold">투입 작업자 수</div>
+              <div className="text-xl font-black font-mono text-emerald-700 mt-1">
+                {
+                  new Set(
+                    activeScopeLogs.flatMap((l) =>
+                      String(l.workerName || "")
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                    )
+                  ).size
+                }명
+              </div>
+            </div>
+          </div>
+
+          {/* 필터 바 */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {viewMode === "list" && (
+                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl font-bold">
+                  <span className="text-slate-500">작업월:</span>
+                  <input
+                    type="month"
+                    value={monthFilter === "ALL" ? currentMonthStr : monthFilter}
+                    onChange={(e) => setMonthFilter(e.target.value || "ALL")}
+                    className="font-mono font-black text-blue-700 bg-transparent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setMonthFilter(monthFilter === "ALL" ? currentMonthStr : "ALL")}
+                    className={`ml-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                      monthFilter === "ALL"
+                        ? "bg-slate-900 text-white"
+                        : "bg-white border border-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {monthFilter === "ALL" ? "전체월" : "전체보기"}
+                  </button>
+                </div>
+              )}
+
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 font-bold bg-white"
+              >
+                <option value="ALL">전체 구분</option>
+                {allCategories.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+
+              <select
+                value={workerFilter}
+                onChange={(e) => setWorkerFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 font-bold bg-white"
+              >
+                <option value="ALL">전체 작업자</option>
+                {allWorkerNames.map((w) => (
+                  <option key={w} value={w}>{w}</option>
+                ))}
+              </select>
+            </div>
+
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="건물명 · 작업내용 · 작업번호 · 작업자 · 담당자/연락처 검색"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 w-full sm:w-72"
+            />
+          </div>
+
+          {/* 리스트 뷰 / 캘린더 뷰 */}
+          {viewMode === "list" ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-bold">
+                      <th className="py-2.5 px-3 text-left">구분</th>
+                      <th className="py-2.5 px-3 text-left">작업일</th>
+                      <th className="py-2.5 px-3 text-left">건물명</th>
+                      <th className="py-2.5 px-3 text-left">작업내용</th>
+                      <th className="py-2.5 px-3 text-left">작업번호</th>
+                      <th className="py-2.5 px-3 text-left">작업자</th>
+                      <th className="py-2.5 px-3 text-left">건물담당자 / 연락처</th>
+                      <th className="py-2.5 px-3 text-center">관리</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedListLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-10 text-center text-slate-400">
+                          조건에 해당하는 작업일보가 없습니다. 우측 상단 [+ 작업일보 등록]으로 추가해 주세요.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedListLogs.map((log) => (
+                        <tr
+                          key={log.id}
+                          onClick={() => setDetailLog(log)}
+                          className="hover:bg-blue-50/40 cursor-pointer transition"
+                        >
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${getWorkCategoryBadgeClass(
+                                  log.category
+                                )}`}
+                              >
+                                {log.category || "기타"}
+                              </span>
+                              {isCeo && <CompanyBadge companyId={log.companyId || "ENT"} />}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">
+                            {log.workDate}
+                          </td>
+                          <td className="py-2.5 px-3 font-black text-slate-900 whitespace-nowrap">
+                            {log.buildingName}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 max-w-[260px]">
+                            <div className="line-clamp-2 whitespace-pre-wrap">{log.workContent}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-indigo-700 font-bold whitespace-nowrap">
+                            {log.workNo || <span className="text-slate-300">-</span>}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">
+                            {log.workerName || "-"}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="font-bold text-slate-800">{log.managerName || "-"}</div>
+                            {log.managerPhone ? (
+                              <a
+                                href={`tel:${String(log.managerPhone).replace(/[^0-9+*#]/g, "")}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="text-[11px] font-mono font-bold text-blue-600 hover:underline"
+                              >
+                                📞 {log.managerPhone}
+                              </a>
+                            ) : (
+                              <span className="text-[11px] text-slate-300">연락처 없음</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyLogText(log)}
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                              >
+                                복사
+                              </button>
+                              {canEditOrDelete(log) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(log)}
+                                    className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold"
+                                  >
+                                    수정
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteLog(log)}
+                                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold"
+                                  >
+                                    삭제
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {filteredListLogs.length > PAGE_SIZE && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                  <span className="text-slate-500">
+                    총 <strong>{filteredListLogs.length}</strong>건 중{" "}
+                    <strong>{(safePage - 1) * PAGE_SIZE + 1}</strong> ~{" "}
+                    <strong>{Math.min(safePage * PAGE_SIZE, filteredListLogs.length)}</strong>건
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 font-bold disabled:opacity-40"
+                    >
+                      이전
+                    </button>
+                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => setPage(num)}
+                        className={`px-2.5 py-1 rounded-lg font-extrabold ${
+                          safePage === num ? "bg-blue-600 text-white" : "border border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 font-bold disabled:opacity-40"
+                    >
+                      다음
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-5 text-xs">
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCalendarMonth((m) => shiftMonth(m, -1))}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 font-black"
+                    >
+                      ◀ 이전달
+                    </button>
+                    <input
+                      type="month"
+                      value={calendarMonth}
+                      onChange={(e) => e.target.value && setCalendarMonth(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 font-mono font-black text-sm text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCalendarMonth((m) => shiftMonth(m, 1))}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 font-black"
+                    >
+                      다음달 ▶
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCalendarMonth(currentMonthStr);
+                      setSelectedCalDate(todayStr);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-900 text-white font-extrabold"
+                  >
+                    오늘 ({todayStr})
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1 text-center font-extrabold text-[11px] pb-1 border-b border-slate-200">
+                  {["일", "월", "화", "수", "목", "금", "토"].map((dayName, idx) => (
+                    <div
+                      key={dayName}
+                      className={idx === 0 ? "text-rose-500" : idx === 6 ? "text-blue-600" : "text-slate-500"}
+                    >
+                      {dayName}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                  {calendarCells.map((cell, idx) => {
+                    if (!cell) {
+                      return <div key={`empty-${idx}`} className="min-h-[76px] sm:min-h-[104px] rounded-xl bg-slate-50/50" />;
+                    }
+                    const dayLogs = logsByDateMap.get(cell.dateStr) || [];
+                    const isToday = cell.dateStr === todayStr;
+                    const isSelected = cell.dateStr === selectedCalDate;
+                    const dow = idx % 7;
+
+                    return (
+                      <div
+                        key={cell.dateStr}
+                        onClick={() => setSelectedCalDate(cell.dateStr)}
+                        className={`min-h-[76px] sm:min-h-[104px] p-1.5 sm:p-2 rounded-xl border cursor-pointer transition flex flex-col gap-1 ${
+                          isSelected
+                            ? "border-blue-500 bg-blue-50/60 ring-2 ring-blue-500/20"
+                            : isToday
+                            ? "border-indigo-300 bg-indigo-50/30"
+                            : "border-slate-200/80 bg-white hover:border-blue-300"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span
+                            className={`text-[11px] font-black w-5 h-5 rounded-full flex items-center justify-center ${
+                              isToday
+                                ? "bg-blue-600 text-white"
+                                : dow === 0
+                                ? "text-rose-500"
+                                : dow === 6
+                                ? "text-blue-600"
+                                : "text-slate-700"
+                            }`}
+                          >
+                            {cell.day}
+                          </span>
+                          {dayLogs.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[9px] font-black">
+                              {dayLogs.length}
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5 overflow-hidden">
+                          {dayLogs.slice(0, 3).map((item) => (
+                            <div
+                              key={item.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCalDate(cell.dateStr);
+                                setDetailLog(item);
+                              }}
+                              title={`[${item.category}] ${item.buildingName} - ${item.workContent}`}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-bold truncate ${getWorkCategoryBadgeClass(
+                                item.category
+                              )}`}
+                            >
+                              {item.buildingName}
+                            </div>
+                          ))}
+                          {dayLogs.length > 3 && (
+                            <div className="text-[10px] font-extrabold text-slate-400 pl-1">
+                              +{dayLogs.length - 3}건 더보기
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-blue-200 p-5 shadow-sm space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <h2 className="text-sm font-black text-slate-900">
+                    📌 {selectedCalDate} 작업일보 ({selectedDateLogs.length}건)
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal(selectedCalDate)}
+                    className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold"
+                  >
+                    + {selectedCalDate} 작업 등록
+                  </button>
+                </div>
+
+                {selectedDateLogs.length === 0 ? (
+                  <div className="py-8 text-center text-slate-400">
+                    선택한 날짜({selectedCalDate})에 등록된 작업일보가 없습니다.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {selectedDateLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        onClick={() => setDetailLog(log)}
+                        className="p-4 rounded-2xl border border-slate-200 hover:border-blue-400 bg-slate-50/50 cursor-pointer space-y-2 transition"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {isCeo && <CompanyBadge companyId={log.companyId || "ENT"} />}
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${getWorkCategoryBadgeClass(
+                                log.category
+                              )}`}
+                            >
+                              {log.category}
+                            </span>
+                            {log.workNo && (
+                              <span className="font-mono text-[11px] font-bold text-indigo-700">#{log.workNo}</span>
+                            )}
+                          </div>
+                          <span className="text-[11px] font-bold text-slate-600">👷 {log.workerName || "-"}</span>
+                        </div>
+                        <div className="text-sm font-black text-slate-900">{log.buildingName}</div>
+                        <div className="text-slate-700 whitespace-pre-wrap line-clamp-2">{log.workContent}</div>
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 text-[11px]">
+                          <div>
+                            담당: <strong>{log.managerName || "-"}</strong>
+                            {log.managerPhone && (
+                              <a
+                                href={`tel:${String(log.managerPhone).replace(/[^0-9+*#]/g, "")}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="ml-2 font-mono font-bold text-blue-600 hover:underline"
+                              >
+                                📞 {log.managerPhone}
+                              </a>
+                            )}
+                          </div>
+                          <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyLogText(log)}
+                              className="px-2 py-0.5 rounded bg-white border border-slate-200 font-bold text-slate-600"
+                            >
+                              복사
+                            </button>
+                            {canEditOrDelete(log) && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(log)}
+                                className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-bold"
+                              >
+                                수정
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 작업일보 등록 / 수정 모달 */}
+          {formModalOpen && (
+            <div className="fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <form
+                onSubmit={handleSaveLog}
+                className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 text-xs max-h-[92vh] overflow-y-auto"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h3 className="text-base font-black text-slate-900">
+                    {editingLogId ? "작업일보 수정" : "신규 작업일보 등록"}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormModalOpen(false);
+                      setEditingLogId(null);
+                    }}
+                    className="text-slate-400 font-black text-sm"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {isCeo && (
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">소속 사업자</label>
+                      <select
+                        value={form.companyId}
+                        onChange={(e) => setForm({ ...form, companyId: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
+                      >
+                        <option value="ENT">㈜이앤티</option>
+                        <option value="SP">에스피정보통신</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">구분 *</label>
+                    <select
+                      value={form.category}
+                      onChange={(e) => setForm({ ...form, category: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold bg-white"
+                    >
+                      {WORK_LOG_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                      <option value="직접입력">직접입력</option>
+                    </select>
+                    {form.category === "직접입력" && (
+                      <input
+                        type="text"
+                        required
+                        value={form.customCategory}
+                        onChange={(e) => setForm({ ...form, customCategory: e.target.value })}
+                        placeholder="구분 직접 입력"
+                        className="w-full mt-1.5 px-3 py-2 rounded-xl border border-blue-300"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">작업일 *</label>
+                    <input
+                      type="date"
+                      required
+                      value={form.workDate}
+                      onChange={(e) => setForm({ ...form, workDate: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                    />
+                  </div>
+
+                  <div className={isCeo ? "sm:col-span-2" : "sm:col-span-1"}>
+                    <label className="block font-bold text-slate-600 mb-1">건물명 *</label>
+                    <input
+                      type="text"
+                      required
+                      value={form.buildingName}
+                      onChange={(e) => setForm({ ...form, buildingName: e.target.value })}
+                      placeholder="예: 시흥 배곧 호반써밋 / OO빌딩"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">작업번호</label>
+                    <input
+                      type="text"
+                      value={form.workNo}
+                      onChange={(e) => setForm({ ...form, workNo: e.target.value })}
+                      placeholder="공사/접수/작업번호"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">건물담당자</label>
+                    <input
+                      type="text"
+                      value={form.managerName}
+                      onChange={(e) => setForm({ ...form, managerName: e.target.value })}
+                      placeholder="관리소장 / 담당자 성명"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-600 mb-1">담당연락처</label>
+                    <input
+                      type="tel"
+                      value={form.managerPhone}
+                      onChange={(e) => setForm({ ...form, managerPhone: e.target.value })}
+                      placeholder="010-0000-0000"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="font-extrabold text-slate-700">작업자 선택 * (중복 선택 가능)</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WORK_LOG_WORKERS.map((workerName) => {
+                      const picked = (form.selectedWorkers || []).includes(workerName);
+                      return (
+                        <button
+                          key={workerName}
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              selectedWorkers: picked
+                                ? prev.selectedWorkers.filter((n) => n !== workerName)
+                                : [...prev.selectedWorkers, workerName],
+                            }))
+                          }
+                          className={`px-3 py-1.5 rounded-xl border font-bold transition ${
+                            picked
+                              ? "bg-blue-600 text-white border-blue-600"
+                              : "bg-white text-slate-700 border-slate-200 hover:border-blue-300"
+                          }`}
+                        >
+                          {picked ? "✓ " : ""}{workerName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">작업내용 *</label>
+                  <textarea
+                    rows={4}
+                    required
+                    value={form.workContent}
+                    onChange={(e) => setForm({ ...form, workContent: e.target.value })}
+                    placeholder="수행한 작업 내용, 자재 사용, 특이사항 등을 입력하세요"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormModalOpen(false);
+                      setEditingLogId(null);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold"
+                  >
+                    {editingLogId ? "수정 저장" : "작업일보 저장"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* 작업일보 상세 보기 모달 */}
+          {detailLog && (
+            <div className="fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs">
+                <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <CompanyBadge companyId={detailLog.companyId || "ENT"} />
+                      <span
+                        className={`px-2 py-0.5 rounded-md border font-extrabold ${getWorkCategoryBadgeClass(
+                          detailLog.category
+                        )}`}
+                      >
+                        {detailLog.category}
+                      </span>
+                      <span className="font-mono font-bold text-slate-500">{detailLog.workDate}</span>
+                    </div>
+                    <h3 className="text-lg font-black text-slate-900">{detailLog.buildingName}</h3>
+                  </div>
+                  <button type="button" onClick={() => setDetailLog(null)} className="text-slate-400 font-black text-sm">
+                    ✕
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <div className="text-slate-400">작업번호</div>
+                    <div className="font-mono font-bold text-indigo-700 mt-0.5">{detailLog.workNo || "-"}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">작업자</div>
+                    <div className="font-extrabold text-slate-900 mt-0.5">{detailLog.workerName || "-"}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">건물담당자</div>
+                    <div className="font-bold text-slate-900 mt-0.5">{detailLog.managerName || "-"}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">담당연락처</div>
+                    <div className="mt-0.5">
+                      {detailLog.managerPhone ? (
+                        <a
+                          href={`tel:${String(detailLog.managerPhone).replace(/[^0-9+*#]/g, "")}`}
+                          className="font-mono font-black text-blue-600 hover:underline"
+                        >
+                          📞 {detailLog.managerPhone}
+                        </a>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl border border-slate-200 space-y-1">
+                  <div className="font-extrabold text-slate-500">작업내용</div>
+                  <div className="text-slate-800 whitespace-pre-wrap leading-relaxed">{detailLog.workContent}</div>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyLogText(detailLog)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold"
+                  >
+                    📋 내용 복사
+                  </button>
+                  <div className="flex gap-1.5">
+                    {canEditOrDelete(detailLog) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(detailLog)}
+                          className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 font-extrabold"
+                        >
+                          수정
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLog(detailLog)}
+                          className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold"
+                        >
+                          삭제
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setDetailLog(null)}
+                      className="px-4 py-2 rounded-xl bg-slate-900 text-white font-extrabold"
+                    >
+                      닫기
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ============================================================================
     // 3. 메인 애플리케이션
     // ============================================================================
     function App() {
@@ -728,10 +1886,10 @@
       const recentLocalSaveAtRef = useRef(0);
 
       const [nowTime, setNowTime] = useState(new Date());
-      const todayStr = useMemo(() => nowTime.toISOString().slice(0, 10), [nowTime]);
+      const todayStr = useMemo(() => getLocalDateStr(nowTime), [nowTime]);
       const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
 
-      // 핵심 데이터 상태
+      // 핵심 데이터 상태 (기존 데이터 + workLogs 추가)
       const [departments, setDepartments] = useState(() => {
         const rawDepts =
           Array.isArray(saved?.departments) && saved.departments.length > 0
@@ -742,6 +1900,8 @@
       const [newDeptName, setNewDeptName] = useState("");
       const [employees, setEmployees] = useState(() => ensureAdminAccount(saved?.employees));
       const [attendance, setAttendance] = useState(() => (Array.isArray(saved?.attendance) ? saved.attendance : []));
+      const [workLogs, setWorkLogs] = useState(() => (Array.isArray(saved?.workLogs) ? saved.workLogs : []));
+      const [pendingWorkLogAction, setPendingWorkLogAction] = useState(null);
       const [approvals, setApprovals] = useState(() => (Array.isArray(saved?.approvals) ? saved.approvals : []));
       const [cards, setCards] = useState(() => (Array.isArray(saved?.cards) ? saved.cards : []));
       const [cardTxs, setCardTxs] = useState(() => (Array.isArray(saved?.cardTxs) ? saved.cardTxs : []));
@@ -757,7 +1917,7 @@
       const [employeeFiles, setEmployeeFiles] = useState(() => saved?.employeeFiles || {});
       const [auditLogs, setAuditLogs] = useState(() => (Array.isArray(saved?.auditLogs) ? saved.auditLogs : []));
 
-      // 로그인 & 세션 (처음 실행 시 로그인 페이지 표시)
+      // 로그인 & 세션
       const [isLoggedIn, setIsLoggedIn] = useState(() => {
         if (!savedSession?.isLoggedIn || !savedSession?.loggedInUserId) return false;
         const empList = ensureAdminAccount(saved?.employees);
@@ -773,7 +1933,7 @@
       const [activeTab, setActiveTab] = useState(() => (savedSession?.currentRole === "일용" ? "payroll" : "dashboard"));
       const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-      // 보안 잠금 상태 (정산·재무 / 히든 손익 / 주민번호 마스킹)
+      // 보안 잠금 상태
       const [isFinanceUnlocked, setIsFinanceUnlocked] = useState(false);
       const [showHiddenPnlMenu, setShowHiddenPnlMenu] = useState(false);
       const [hiddenPnlModalOpen, setHiddenPnlModalOpen] = useState(false);
@@ -827,7 +1987,7 @@
       };
 
       // ==========================================================================
-      // Firebase 실시간 클라우드 양방향 동기화
+      // Firebase 실시간 클라우드 양방향 동기화 (기존 경로 및 모든 컬렉션 유지)
       // ==========================================================================
       useEffect(() => {
         let timer = null;
@@ -882,6 +2042,7 @@
             });
           }
           if (Array.isArray(data.attendance)) setAttendance(data.attendance);
+          if (Array.isArray(data.workLogs)) setWorkLogs(data.workLogs);
           if (Array.isArray(data.approvals)) setApprovals(data.approvals);
           if (Array.isArray(data.cards)) setCards(data.cards);
           if (Array.isArray(data.cardTxs)) setCardTxs(data.cardTxs);
@@ -903,6 +2064,7 @@
             departments: data.departments || [],
             employees: data.employees || [],
             attendance: data.attendance || [],
+            workLogs: data.workLogs || [],
             approvals: data.approvals || [],
             cards: data.cards || [],
             cardTxs: data.cardTxs || [],
@@ -983,6 +2145,7 @@
               departments,
               employees,
               attendance,
+              workLogs,
               approvals,
               cards,
               cardTxs: sanitizedCardTxs,
@@ -1004,6 +2167,7 @@
           departments,
           employees,
           attendance,
+          workLogs,
           approvals,
           cards,
           cardTxs: sanitizedCardTxs,
@@ -1037,6 +2201,7 @@
         departments,
         employees,
         attendance,
+        workLogs,
         approvals,
         cards,
         cardTxs,
@@ -1119,7 +2284,7 @@
       const [gpsStatus, setGpsStatus] = useState({ loading: false, text: "GPS 위치 대기중" });
       const [editingAttendanceModal, setEditingAttendanceModal] = useState(null);
       const [extraForm, setExtraForm] = useState({
-        date: new Date().toISOString().slice(0, 10),
+        date: getLocalDateStr(),
         site: "시흥 본사",
         overtimeHours: 0,
         nightHours: 0,
@@ -1291,7 +2456,7 @@
       };
 
       // ============================================================================
-      // 5. 전자결재 (결재선 · ㈜이앤티 전직원 참조확인란 · 최종승인 시 자재정산 연동 · 비밀번호 삭제)
+      // 5. 전자결재
       // ============================================================================
       const [approvalSubTab, setApprovalSubTab] = useState("list");
       const [editingDocId, setEditingDocId] = useState(null);
@@ -1305,8 +2470,8 @@
       const [newDocTitle, setNewDocTitle] = useState("");
       const [newDocSite, setNewDocSite] = useState("");
       const [newDocVendor, setNewDocVendor] = useState(MATERIAL_VENDORS[0]);
-      const [newDocDate, setNewDocDate] = useState(new Date().toISOString().slice(0, 10));
-      const [newDocEndDate, setNewDocEndDate] = useState(new Date().toISOString().slice(0, 10));
+      const [newDocDate, setNewDocDate] = useState(getLocalDateStr());
+      const [newDocEndDate, setNewDocEndDate] = useState(getLocalDateStr());
       const [newDocLeaveKind, setNewDocLeaveKind] = useState("연차");
       const [newDocDestination, setNewDocDestination] = useState("");
       const [newDocCarNo, setNewDocCarNo] = useState("");
@@ -1453,15 +2618,7 @@
             const unit = String(it.unit || "").trim() || "EA";
             const unitPrice = Number(it.unitPrice) || 0;
             const key = `${name}||${spec}||${unit}`;
-            map.set(key, {
-              key,
-              name,
-              spec,
-              unit,
-              unitPrice,
-              docNo: doc.docNo,
-              date: doc.date,
-            });
+            map.set(key, { key, name, spec, unit, unitPrice, docNo: doc.docNo, date: doc.date });
           });
         });
 
@@ -1966,7 +3123,7 @@
       };
 
       // ============================================================================
-      // 6. 법인카드 · 국민카드 승인내역서 업로드 · 로우데이터 조회/수정/삭제 · 개인별 연동
+      // 6. 법인카드
       // ============================================================================
       const [selectedTxIds, setSelectedTxIds] = useState([]);
       const [attachModalTxId, setAttachModalTxId] = useState(null);
@@ -1984,7 +3141,7 @@
       const [editingCardRawTx, setEditingCardRawTx] = useState(null);
       const [cardManualForm, setCardManualForm] = useState({
         companyId: "ENT",
-        date: new Date().toISOString().slice(0, 10),
+        date: getLocalDateStr(),
         cardNo: "",
         merchant: "",
         category: "식대/접대비",
@@ -2462,7 +3619,7 @@
       };
 
       // ============================================================================
-      // 7. 직원관리 · 다중 법인카드 등록 · 퇴직금 자동정산 · 급여/4대보험 · 인사서류
+      // 7. 직원관리
       // ============================================================================
       const [empSearch, setEmpSearch] = useState("");
       const [empRoleFilter, setEmpRoleFilter] = useState("ALL");
@@ -2779,7 +3936,7 @@
       };
 
       // ============================================================================
-      // 8. 자재업체 정산 (다중 품목·규격·단위·수량·단가, 결재 최종승인 자동 연동)
+      // 8. 자재업체 정산
       // ============================================================================
       const [vendorMonthFilter, setVendorMonthFilter] = useState("ALL");
       const [vendorNameFilter, setVendorNameFilter] = useState("ALL");
@@ -2789,7 +3946,7 @@
       const [vendorDetailModal, setVendorDetailModal] = useState(null);
       const [vendorForm, setVendorForm] = useState({
         companyId: "ENT",
-        date: new Date().toISOString().slice(0, 10),
+        date: getLocalDateStr(),
         vendorName: MATERIAL_VENDORS[0],
         customVendor: "",
         items: [{ name: "", spec: "", unit: "EA", qty: 1, unitPrice: 0 }],
@@ -3264,7 +4421,7 @@
       const [bankSearch, setBankSearch] = useState("");
       const [bankManualForm, setBankManualForm] = useState({
         companyId: "ENT",
-        date: new Date().toISOString().slice(0, 10),
+        date: getLocalDateStr(),
         type: "입금",
         counterparty: "",
         desc: "",
@@ -3555,6 +4712,28 @@
         [employees, isCeo]
       );
 
+      const visibleWorkLogs = useMemo(
+        () =>
+          (Array.isArray(workLogs) ? workLogs : [])
+            .filter((l) => l && isVisibleCompany(l.companyId || "ENT"))
+            .sort((a, b) => {
+              const dateCmp = String(b.workDate || "").localeCompare(String(a.workDate || ""));
+              if (dateCmp !== 0) return dateCmp;
+              return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+            }),
+        [workLogs, visibleCompanies]
+      );
+
+      const todayWorkLogs = useMemo(
+        () => visibleWorkLogs.filter((l) => l.workDate === todayStr),
+        [visibleWorkLogs, todayStr]
+      );
+
+      const monthWorkLogs = useMemo(
+        () => visibleWorkLogs.filter((l) => String(l.workDate || "").startsWith(currentMonthStr)),
+        [visibleWorkLogs, currentMonthStr]
+      );
+
       const menuGroups = useMemo(() => {
         if (isDayWorker) {
           return [
@@ -3579,6 +4758,7 @@
         const list = [
           { id: "dashboard", label: "대시보드", group: "work", locked: false },
           { id: "attendance", label: "근태 · 연차", group: "work", locked: false },
+          { id: "work_logs", label: "작업일보", group: "work", locked: false },
           { id: "approval", label: "전자결재", group: "work", locked: false },
           { id: "cards", label: "법인카드", group: "work", locked: false },
           { id: "org_chart", label: "조직도", group: "work", locked: false },
@@ -4120,6 +5300,15 @@
                               >
                                 <span>{item.label}</span>
                                 <span className="flex items-center gap-1.5">
+                                  {item.id === "work_logs" && todayWorkLogs.length > 0 && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                        active ? "bg-white/20 text-white" : "bg-indigo-100 text-indigo-700"
+                                      }`}
+                                    >
+                                      {todayWorkLogs.length}
+                                    </span>
+                                  )}
                                   {item.id === "approval" && pendingApprovalBadgeCount > 0 && (
                                     <span
                                       className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
@@ -4167,7 +5356,7 @@
             <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-28 lg:pb-12">
               <div className="max-w-[1200px] mx-auto space-y-6">
                 {/* ============================================================ */}
-                {/* TAB 1: 대시보드 */}
+                {/* TAB 1: 대시보드 (작업일보 실시간 연동 포함) */}
                 {/* ============================================================ */}
                 {!isDayWorker && activeTab === "dashboard" && (
                   <div className="space-y-6">
@@ -4177,7 +5366,7 @@
                           안녕하세요, {currentUser.name} {currentUser.position || currentRole}님
                         </h1>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          GPS 기반 출퇴근 체크, 전자결재, 법인카드 및 정산 현황입니다.
+                          GPS 기반 출퇴근 체크, 작업일보, 전자결재, 법인카드 및 정산 현황입니다.
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -4195,10 +5384,20 @@
                         >
                           퇴근 체크
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingWorkLogAction({ type: "create", date: todayStr });
+                            handleSelectTab("work_logs");
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:opacity-95 text-white text-xs font-extrabold shadow-sm"
+                        >
+                          + 작업일보 빠른 등록
+                        </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 text-xs">
                       <div
                         onClick={() => handleSelectTab("attendance")}
                         className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm cursor-pointer hover:border-blue-300"
@@ -4209,6 +5408,19 @@
                         </div>
                         <div className="text-[11px] text-blue-600 mt-0.5 truncate">
                           {myTodayAtt ? myTodayAtt.site : gpsStatus.text}
+                        </div>
+                      </div>
+
+                      <div
+                        onClick={() => handleSelectTab("work_logs")}
+                        className="bg-white p-4 rounded-2xl border border-indigo-200/80 shadow-sm cursor-pointer hover:border-indigo-400"
+                      >
+                        <div className="text-slate-500 font-bold">오늘 작업일보</div>
+                        <div className="text-lg font-black text-indigo-600 mt-1.5 font-mono">
+                          {todayWorkLogs.length}건
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {currentMonthStr}월 누적 {monthWorkLogs.length}건
                         </div>
                       </div>
 
@@ -4375,6 +5587,79 @@
                           </div>
                         )}
                       </div>
+                    </div>
+
+                    {/* 최근 작업일보 요약 */}
+                    <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h2 className="text-sm font-black text-slate-900">최근 작업일보 내역</h2>
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-extrabold">
+                            오늘 {todayWorkLogs.length}건 · 전체 {visibleWorkLogs.length}건
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab("work_logs")}
+                          className="text-blue-600 font-bold hover:underline"
+                        >
+                          작업일보 전체보기 →
+                        </button>
+                      </div>
+
+                      {visibleWorkLogs.length === 0 ? (
+                        <div className="py-8 text-center text-slate-400">
+                          등록된 작업일보가 없습니다. 상단 [+ 작업일보 빠른 등록]으로 첫 작업일보를 기록해 보세요.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {visibleWorkLogs.slice(0, 5).map((log) => (
+                            <div
+                              key={log.id}
+                              onClick={() => {
+                                setPendingWorkLogAction({ type: "detail", id: log.id });
+                                handleSelectTab("work_logs");
+                              }}
+                              className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70 rounded-xl px-2 -mx-2 cursor-pointer transition"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {isCeo && <CompanyBadge companyId={log.companyId || "ENT"} />}
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${getWorkCategoryBadgeClass(
+                                      log.category
+                                    )}`}
+                                  >
+                                    {log.category || "기타"}
+                                  </span>
+                                  <span className="font-mono text-[11px] font-bold text-slate-500">{log.workDate}</span>
+                                  <span className="font-black text-slate-900 truncate">{log.buildingName}</span>
+                                  {log.workNo && (
+                                    <span className="font-mono text-[11px] font-bold text-indigo-600">#{log.workNo}</span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-600 truncate">{log.workContent}</div>
+                              </div>
+
+                              <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-1 shrink-0 text-[11px]">
+                                <span className="font-bold text-slate-800">👷 {log.workerName || "-"}</span>
+                                <div className="text-slate-500">
+                                  {log.managerName || "담당미지정"}
+                                  {log.managerPhone && (
+                                    <a
+                                      href={`tel:${String(log.managerPhone).replace(/[^0-9+*#]/g, "")}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="ml-1.5 font-mono font-bold text-blue-600 hover:underline"
+                                    >
+                                      📞 {log.managerPhone}
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -4575,6 +5860,27 @@
                       </table>
                     </div>
                   </div>
+                )}
+
+                {/* ============================================================ */}
+                {/* TAB 2-2: 작업일보 (리스트 · 캘린더) */}
+                {/* ============================================================ */}
+                {!isDayWorker && activeTab === "work_logs" && (
+                  <WorkLogSection
+                    workLogs={workLogs}
+                    setWorkLogs={setWorkLogs}
+                    employees={employees}
+                    currentUser={currentUser}
+                    isCeo={isCeo}
+                    isAdminOrCeo={isAdminOrCeo}
+                    isVisibleCompany={isVisibleCompany}
+                    todayStr={todayStr}
+                    currentMonthStr={currentMonthStr}
+                    addAuditLog={addAuditLog}
+                    showToast={showToast}
+                    pendingAction={pendingWorkLogAction}
+                    onConsumePendingAction={() => setPendingWorkLogAction(null)}
+                  />
                 )}
 
                 {/* ============================================================ */}
@@ -4970,7 +6276,7 @@
                                       prev.map((row, i) => (i === idx ? { ...row, unit: e.target.value } : row))
                                     )
                                   }
-                                  className="col-span-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-center font-bold"
+                                  className="col-span-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-center font-bold"
                                 />
                                 <input
                                   type="number"
@@ -4981,7 +6287,7 @@
                                       prev.map((row, i) => (i === idx ? { ...row, qty: e.target.value } : row))
                                     )
                                   }
-                                  className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                                  className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
                                 />
                                 <input
                                   type="number"
@@ -4992,7 +6298,7 @@
                                       prev.map((row, i) => (i === idx ? { ...row, unitPrice: e.target.value } : row))
                                     )
                                   }
-                                  className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
+                                  className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono"
                                 />
                                 <button
                                   type="button"
@@ -5149,7 +6455,6 @@
                                       {doc.amount > 0 && ` · 금액: ${fmtKRW(doc.amount)}`}
                                     </div>
                                   </div>
-                                  {/* 3칸 결재란 (기안 · 담당 · 대표) */}
                                   <div className="grid grid-cols-3 border border-slate-300 rounded-xl overflow-hidden text-center text-[11px] shrink-0 bg-white">
                                     <div className="border-r border-slate-300 w-24">
                                       <div className="bg-slate-100 py-1 font-bold border-b border-slate-300">기안</div>
@@ -5402,7 +6707,6 @@
                       </div>
                     </div>
 
-                    {/* 직원별 · 월별 조회 컨트롤 바 */}
                     <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl font-bold">
@@ -5469,7 +6773,6 @@
                       </div>
                     </div>
 
-                    {/* 대시보드 요약 KPI 카드 4종 */}
                     {(() => {
                       const targetScopeTxs =
                         cardHolderSelect === "ALL"
@@ -5590,7 +6893,6 @@
                       </div>
                     )}
 
-                    {/* 엑셀/CSV 업로드 로우데이터(Raw Data) 조회 · 수정 · 삭제 패널 */}
                     {isCeo && showCardRawData && (() => {
                       const allUploadedRaw = cardTxs.filter((t) => t.fileName || t.batchId);
                       const qRaw = rawCardSearch.trim().toLowerCase();
@@ -5837,7 +7139,6 @@
                         </div>
                       ) : (
                         <>
-                          {/* 직원별 대시보드 타일 그리드 */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                             {filteredHolderGroups.map((grp) => {
                               const holderFilterKey = `HOLDER:${grp.holderKey}`;
@@ -5949,7 +7250,6 @@
                             })}
                           </div>
 
-                          {/* 선택된 직원 카드 아래로 펼쳐지는 상세리스트 (한 페이지당 20개씩 표시) */}
                           {expandedCardHolderKey && (() => {
                             const grp = filteredHolderGroups.find((g) => g.holderKey === expandedCardHolderKey);
                             if (!grp) return null;
@@ -8414,7 +9714,7 @@
                             시스템 감사 로그 (대표자 전용 · 전체 작업 이력)
                           </h1>
                           <p className="text-xs text-slate-500">
-                            그룹웨어에서 수행된 로그인, 근태, 결재, 법인카드, 정산, 통장, 계정 변경 이력이 자동 기록됩니다.
+                            그룹웨어에서 수행된 로그인, 근태, 작업일보, 결재, 법인카드, 정산, 통장, 계정 변경 이력이 자동 기록됩니다.
                           </p>
                         </div>
                         <button
@@ -8508,10 +9808,10 @@
             </main>
           </div>
 
-          {/* 모바일 하단 빠른 탭 바 */}
+          {/* 모바일 하단 빠른 탭 바 (작업일보 바로가기 포함) */}
           <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 safe-bottom bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1.5 flex items-center justify-around shadow-[0_-4px_20px_rgba(15,23,42,0.05)]">
             {menuItems
-              .filter((m) => ["dashboard", "attendance", "approval", "cards", "payroll"].includes(m.id))
+              .filter((m) => ["dashboard", "attendance", "work_logs", "approval", "payroll"].includes(m.id))
               .map((item) => {
                 const active = activeTab === item.id;
                 const shortLabel =
@@ -8519,11 +9819,11 @@
                     ? "홈"
                     : item.id === "attendance"
                     ? "근태"
+                    : item.id === "work_logs"
+                    ? "작업일보"
                     : item.id === "approval"
                     ? "결재"
-                    : item.id === "cards"
-                    ? "카드"
-                    : "급여·정산";
+                    : "급여";
                 return (
                   <button
                     key={item.id}
@@ -8546,9 +9846,7 @@
             </button>
           </nav>
 
-          {/* ==================================================================== */}
           {/* 모달 P: 전자결재 본문 상세보기 & 참조 확인란 모달 */}
-          {/* ==================================================================== */}
           {viewApprovalDoc && (() => {
             const rawDoc = (Array.isArray(approvals) ? approvals : []).find((d) => d && d.id === viewApprovalDoc.id) || viewApprovalDoc;
             if (!rawDoc || typeof rawDoc !== "object") return null;
@@ -9952,7 +11250,7 @@
                             items: prev.items.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r)),
                           }))
                         }
-                        className="col-span-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-center font-bold"
+                        className="col-span-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-center font-bold"
                       />
                       <input
                         type="number"
