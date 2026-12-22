@@ -2579,21 +2579,32 @@
         [employees]
       );
 
+      // 현재 사용자가 해당 전자결재 문서의 결재자(지정 결재자 또는 결재자 미지정 시 해당 부서 담당)인지 판별
+      const isDocApproverForCurrentUser = (doc) => {
+        if (!doc || typeof doc !== "object") return false;
+        if (isCeo) return true;
+        if (Array.isArray(doc.approverIds) && doc.approverIds.length > 0) {
+          return doc.approverIds.includes(currentUser.id);
+        }
+        if (currentRole === "담당") {
+          const myDept = String(currentUser?.department || "").trim();
+          const drafterEmp = employees.find((e) => e.id === doc.drafterId);
+          const docDept = String(doc.drafterDepartment || drafterEmp?.department || "").trim();
+          return Boolean(myDept && docDept && myDept === docDept);
+        }
+        return false;
+      };
+
+      // 전자결재 열람 권한: 대표자는 전체 열람, 그 외에는 기안자·결재자·참조자만 열람 허용
       const canViewApprovalDoc = (doc) => {
         if (!doc || typeof doc !== "object") return false;
         if (isCeo) return true;
+        if (!isVisibleCompany(doc.companyId || "ENT")) return false;
         if (doc.drafterId === currentUser.id) return true;
-        if (Array.isArray(doc.approverIds) && doc.approverIds.includes(currentUser.id)) return true;
-        if (Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id)) return true;
+        if (isDocApproverForCurrentUser(doc)) return true;
         if (doc.damdangDecision?.empId === currentUser.id) return true;
         if (doc.ceoDecision?.empId === currentUser.id) return true;
-        if (!isVisibleCompany(doc.companyId || "ENT")) return false;
-
-        const myDept = String(currentUser?.department || "").trim();
-        const drafterEmp = employees.find((e) => e.id === doc.drafterId);
-        const docDept = String(doc.drafterDepartment || drafterEmp?.department || "").trim();
-        if (myDept && docDept && myDept === docDept) return true;
-
+        if (Array.isArray(doc.referenceIds) && doc.referenceIds.includes(currentUser.id)) return true;
         return false;
       };
 
@@ -2737,7 +2748,7 @@
         if (doc.status === "반려" && doc.drafterId === currentUser.id) return true;
         const isPending = doc.status === "담당대기" || doc.status === "대표대기";
         if (!isPending) return false;
-        return isAdminOrCeo || doc.drafterId === currentUser.id;
+        return doc.drafterId === currentUser.id || (currentRole === "담당" && isDocApproverForCurrentUser(doc));
       };
 
       const canDeleteApprovalDoc = (doc) => {
@@ -2745,7 +2756,7 @@
         if (isCeo) return true;
         const isPending = doc.status === "담당대기" || doc.status === "대표대기";
         if (!isPending) return false;
-        return isAdminOrCeo || doc.drafterId === currentUser.id;
+        return doc.drafterId === currentUser.id || (currentRole === "담당" && isDocApproverForCurrentUser(doc));
       };
 
       const handleStartEditApproval = (doc) => {
@@ -3362,6 +3373,13 @@
         const picked = resolvedCardTxs.filter((t) => selectedTxIds.includes(t.id));
         const totalAmt = picked.reduce((s, t) => s + t.amount, 0);
         const comp = picked[0].companyId;
+        const myDept = String(currentUser?.department || "경영지원담당").trim();
+        const deptApproverIds =
+          currentRole === "대표" || currentRole === "담당"
+            ? []
+            : approverCandidates
+                .filter((a) => a.role === "담당" && String(a.department || "").trim() === myDept)
+                .map((a) => a.id);
         const newDoc = {
           id: `doc-card-${Date.now()}`,
           docNo: `${comp}-2026-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -3371,11 +3389,11 @@
           drafterId: currentUser.id,
           drafterName: currentUser.name,
           drafterPosition: currentUser.position || currentRole,
-          drafterDepartment: currentUser.department || "경영지원담당",
+          drafterDepartment: myDept,
           date: todayStr,
           status: currentRole === "대표" ? "최종승인" : currentRole === "담당" ? "대표대기" : "담당대기",
           amount: totalAmt,
-          approverIds: [],
+          approverIds: deptApproverIds,
           referenceIds: [],
           refConfirmations: [],
           details: {
@@ -4701,10 +4719,10 @@
           approvals.filter((d) => {
             if (!canViewApprovalDoc(d)) return false;
             if (isCeo) return d.status === "대표대기" || d.status === "담당대기";
-            if (currentRole === "담당") return d.status === "담당대기";
+            if (currentRole === "담당") return d.status === "담당대기" && isDocApproverForCurrentUser(d);
             return false;
           }).length,
-        [approvals, isCeo, currentRole, currentUser.id, visibleCompanies]
+        [approvals, isCeo, currentRole, currentUser.id, currentUser.department, employees, visibleCompanies]
       );
 
       const pendingSignupCount = useMemo(
@@ -6394,12 +6412,15 @@
                             const ceoEmp = doc.ceoDecision
                               ? employees.find((e) => e.id === doc.ceoDecision.empId)
                               : null;
-
-                            const canDamdangAct = currentRole === "담당" && doc.status === "담당대기";
+                            const canDamdangAct =
+                              currentRole === "담당" &&
+                              doc.status === "담당대기" &&
+                              isDocApproverForCurrentUser(doc);
                             const canDamdangEscalateToCeo =
                               currentRole === "담당" &&
                               doc.status === "최종승인" &&
-                              doc.damdangDecision?.label === "담당전결";
+                              doc.damdangDecision?.label === "담당전결" &&
+                              (doc.damdangDecision?.empId === currentUser.id || isDocApproverForCurrentUser(doc));
                             const canCeoAct =
                               isCeo && (doc.status === "대표대기" || doc.status === "담당대기");
 
